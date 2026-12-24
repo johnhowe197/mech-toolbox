@@ -1,0 +1,7 @@
+/target/
+*.exe
+mech_toolbox_history.json
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

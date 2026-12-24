@@ -86,6 +86,8 @@ pub struct SpanPinInput {
     pub direct_esi_um: f64,
     /// 公法线变动 Fw（可自定义，None 时按精度等级查表）
     pub custom_fw_um: Option<f64>,
+    /// 参考中心距 a'（从齿轮模块带入时用于 ByCode 查算保持一致，None 时按 1.2*d 估算）
+    pub ref_center_dist: Option<f64>,
 
     // 实测反算（可选）
     pub measured_wk: Option<f64>,
@@ -116,6 +118,7 @@ impl Default for SpanPinInput {
             direct_ess_um: -50.0,
             direct_esi_um: -120.0,
             custom_fw_um: None,
+            ref_center_dist: None,
             measured_wk: None,
             measured_m: None,
         }
@@ -187,74 +190,22 @@ pub struct SpanPinResult {
     pub warnings: Vec<String>,
 }
 
-/// 精确计算给定法面齿厚 sn (mm) 对应的公法线 Wk
-fn calc_wk_from_sn(mn: f64, alpha_n: f64, alpha_t: f64, z: u32, k: u32, sn: f64, is_int: bool) -> f64 {
+/// 精确计算给定法面齿厚 sn (外齿轮) 或法面齿槽宽 en (内齿轮) 对应的公法线 Wk
+fn calc_wk_from_sn(mn: f64, alpha_n: f64, alpha_t: f64, z: u32, k: u32, sn_or_en: f64) -> f64 {
     let zf = z as f64;
     let kf = k as f64;
     let cos_an = alpha_n.cos();
-    let base = mn * cos_an * (PI * (kf - 1.0) + zf * inv(alpha_t));
-    if is_int {
-        // 内齿轮槽宽 e = π*mn - sn，对应反方向
-        let en = PI * mn - sn;
-        base + en * cos_an
-    } else {
-        base + sn * cos_an
-    }
+    mn * cos_an * (PI * (kf - 1.0) + zf * inv(alpha_t)) + sn_or_en * cos_an
 }
 
-/// 精确计算给定法面齿厚 sn (外齿轮) 或齿槽宽 en (内齿轮) 对应的量棒距 M
-fn calc_pin_span(
-    mt: f64,
-    alpha_t: f64,
-    beta_b: f64,
-    z: u32,
-    sn_or_en: f64,
-    pin_d: f64,
-    is_int: bool,
-) -> Result<(f64, f64, f64, f64), String> {
-    let zf = z as f64;
-    let d = mt * zf;
-    let db = d * alpha_t.cos();
-    let d_eff = pin_d / beta_b.cos();
-    let st_or_et = sn_or_en / (beta_b.cos() / (alpha_t.cos() / alpha_t.cos())); // use cos_beta via mt relation
-    let _ = st_or_et;
-    // 更精确：使用 d / (z * mn) = 1 / cos(beta)
-    let st_eff = sn_or_en * (mt / (mt * 1.0));
-    let _ = st_eff;
-
-    let arc_term = sn_or_en / (d * (mt.recip() * mt));
-    let _ = arc_term;
-    let inv_am = if is_int {
-        inv(alpha_t) + (sn_or_en / d) - (d_eff / db)
-    } else {
-        inv(alpha_t) + (d_eff / db) + (sn_or_en / d) - (PI / zf)
-    };
-    let am = inv_inv(inv_am)?;
-    let dm = db / am.cos();
-    let span = if z % 2 == 0 {
-        dm
-    } else {
-        dm * (PI / (2.0 * zf)).cos()
-    };
-    let m_val = if is_int { span - pin_d } else { span + pin_d };
-    // 接触切点圆直径: d_c = sqrt(d_b^2 + (d_b * tan(α_M) ∓ d_eff)^2)
-    let t_len = if is_int {
-        db * am.tan() + d_eff
-    } else {
-        db * am.tan() - d_eff
-    };
-    let dc = (db * db + t_len * t_len).sqrt();
-    Ok((m_val, dm, am, dc))
-}
-
-/// 内部封装：直接传 cos_beta 以保证斜齿轮端面齿厚换算完全精确
+/// 精确计算给定法面齿厚 sn (外齿轮) 或法面齿槽宽 en (内齿轮) 对应的量棒距 M
 fn calc_pin_span_exact(
     mn: f64,
     alpha_t: f64,
     beta: f64,
     beta_b: f64,
     z: u32,
-    sn_mm: f64,
+    sn_or_en_mm: f64,
     pin_d: f64,
     is_int: bool,
 ) -> Result<(f64, f64, f64, f64, f64), String> {
@@ -264,7 +215,7 @@ fn calc_pin_span_exact(
     let d = mt * zf;
     let db = d * alpha_t.cos();
     let d_eff = pin_d / beta_b.cos();
-    let st = sn_mm / cos_b; // 端面齿厚 (外齿) 或端面齿槽宽 (内齿)
+    let st = sn_or_en_mm / cos_b; // 端面齿厚 (外齿) 或端面齿槽宽 (内齿)
 
     let inv_am = if is_int {
         inv(alpha_t) + (st / d) - (d_eff / db)
@@ -287,8 +238,46 @@ fn calc_pin_span_exact(
     };
     let dc = (db * db + t_len * t_len).sqrt();
     let sens_k = odd_cos * alpha_t.cos() / (am.sin() * cos_b);
-    let _ = calc_pin_span;
     Ok((m_val, dm, am, dc, sens_k))
+}
+
+/// 给定实测量棒距 M，精确解析反算法面齿厚 (外齿) 或法面齿槽宽 (内齿)
+fn invert_pin_span_to_sn(
+    mn: f64,
+    alpha_t: f64,
+    beta: f64,
+    beta_b: f64,
+    z: u32,
+    measured_m: f64,
+    pin_d: f64,
+    is_int: bool,
+) -> Option<f64> {
+    let cos_b = beta.cos();
+    let mt = mn / cos_b;
+    let zf = z as f64;
+    let d = mt * zf;
+    let db = d * alpha_t.cos();
+    let d_eff = pin_d / beta_b.cos();
+    let odd_cos = if z % 2 == 0 {
+        1.0
+    } else {
+        (PI / (2.0 * zf)).cos()
+    };
+    let dm = if is_int {
+        (measured_m + pin_d) / odd_cos
+    } else {
+        (measured_m - pin_d) / odd_cos
+    };
+    if !dm.is_finite() || dm <= db {
+        return None;
+    }
+    let am = (db / dm).clamp(-1.0, 1.0).acos();
+    let st = if is_int {
+        d * (inv(am) - inv(alpha_t) + d_eff / db)
+    } else {
+        d * (inv(am) - inv(alpha_t) - d_eff / db + PI / zf)
+    };
+    Some(st * cos_b)
 }
 
 fn recommend_k(z: u32, alpha_n: f64, beta: f64, x: f64) -> u32 {
@@ -305,8 +294,8 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     if input.z < 5 || input.z > 600 {
         return Err("齿数 z 必须在 5 ~ 600 之间".into());
     }
-    if !input.alpha_n_deg.is_finite() || input.alpha_n_deg <= 5.0 || input.alpha_n_deg >= 45.0 {
-        return Err("压力角 αn 必须在 (5°, 45°) 范围内".into());
+    if !input.alpha_n_deg.is_finite() || input.alpha_n_deg <= 5.0 || input.alpha_n_deg > 50.0 {
+        return Err("压力角 αn 必须在 (5°, 50°] 范围内（支持 20° 齿轮及 30°/37.5°/45° 花键）".into());
     }
     if !input.beta_deg.is_finite() || input.beta_deg < 0.0 || input.beta_deg >= 50.0 {
         return Err("螺旋角 β 必须在 [0°, 50°) 范围内".into());
@@ -338,17 +327,15 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     };
 
     // 基本法面齿厚 sn (外齿) 或基本法面齿槽宽 en (内齿)
-    let sn_basic = if is_int {
-        mn * (0.5 * PI - 2.0 * input.x * alpha_n.tan())
-    } else {
-        mn * (0.5 * PI + 2.0 * input.x * alpha_n.tan())
-    };
+    // 注：正变位 x>0 时，外齿轮齿厚增大、内齿轮/DIN 5480 内花键齿槽宽增大，均为 mn*(π/2 + 2x·tan αn)
+    let sn_basic = mn * (0.5 * PI + 2.0 * input.x * alpha_n.tan());
 
-    // 获取齿厚上下偏差 (mm) 与公法线变动 Fw (µm)
+    // 获取齿厚/槽宽上下偏差 (mm) 与公法线变动 Fw (µm)
+    let a_ref = input.ref_center_dist.filter(|&v| v > 0.0).unwrap_or(d * 1.2);
     let acc_res = gb10095::calculate_accuracy(
         mn,
         input.alpha_n_deg,
-        d * 1.2,
+        a_ref,
         d,
         input.b.max(10.0),
         d,
@@ -366,7 +353,14 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     let fw_um = input.custom_fw_um.unwrap_or(acc_res.g1.fw_um);
 
     let (raw_ess, raw_esi) = match input.dev_mode {
-        DeviationMode::ByCode => (acc_res.g1.ess_um / 1000.0, acc_res.g1.esi_um / 1000.0),
+        DeviationMode::ByCode => {
+            if is_int {
+                // 内齿轮齿厚减薄(负值)等效于齿槽宽增大(正值)
+                (-acc_res.g1.esi_um / 1000.0, -acc_res.g1.ess_um / 1000.0)
+            } else {
+                (acc_res.g1.ess_um / 1000.0, acc_res.g1.esi_um / 1000.0)
+            }
+        }
         DeviationMode::DirectMm => (input.direct_ess_mm, input.direct_esi_mm),
         DeviationMode::DirectUm => (input.direct_ess_um / 1000.0, input.direct_esi_um / 1000.0),
     };
@@ -377,17 +371,17 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     };
     let ts_um = (ess_mm - esi_mm) * 1000.0;
 
-    // 公法线
+    // 公法线（外齿轮为跨齿公法线，内齿轮为跨槽公法线参考）
     let k_auto = recommend_k(z, alpha_n, beta, input.x);
     let k = input.custom_k.unwrap_or(k_auto).clamp(1, z.saturating_sub(1).max(1));
-    let wk_basic = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic, is_int);
-    let wk_1 = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + ess_mm, is_int);
-    let wk_2 = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + esi_mm, is_int);
+    let wk_basic = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic);
+    let wk_1 = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + ess_mm);
+    let wk_2 = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + esi_mm);
     let (wk_max, wk_min) = (wk_1.max(wk_2), wk_1.min(wk_2));
     let ews_mm = wk_max - wk_basic;
     let ewi_mm = wk_min - wk_basic;
     let wk_prev = if k > 1 {
-        Some(calc_wk_from_sn(mn, alpha_n, alpha_t, z, k - 1, sn_basic, is_int))
+        Some(calc_wk_from_sn(mn, alpha_n, alpha_t, z, k - 1, sn_basic))
     } else {
         None
     };
@@ -398,7 +392,6 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
         z,
         (k + 1).min(z.saturating_sub(1).max(1)),
         sn_basic,
-        is_int,
     );
     let wk_min_width = wk_basic * beta_b.sin() + 5.0;
 
@@ -441,14 +434,10 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
         warnings.push("量棒外径未超出齿顶圆，卡尺可能干涉，建议适当增大 d_p".into());
     }
 
-    // 实测反算
+    // 实测反算（公法线与量棒距均采用精确解析反算）
     let rev_wk = input.measured_wk.map(|mw| {
         let delta_wk = mw - wk_basic;
-        let delta_sn = if is_int {
-            -delta_wk / alpha_n.cos()
-        } else {
-            delta_wk / alpha_n.cos()
-        };
+        let delta_sn = delta_wk / alpha_n.cos();
         let ok = mw >= wk_min - 1e-6 && mw <= wk_max + 1e-6;
         let status_text = if ok {
             "合格（在公差带内）".into()
@@ -466,8 +455,9 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     });
 
     let rev_m = input.measured_m.map(|mm| {
-        let delta_m = mm - m_basic;
-        let delta_sn = delta_m / sens_k.max(1e-6);
+        let delta_sn = invert_pin_span_to_sn(mn, alpha_t, beta, beta_b, z, mm, pin_d, is_int)
+            .map(|sn_meas| sn_meas - sn_basic)
+            .unwrap_or_else(|| (mm - m_basic) / sens_k.max(1e-6));
         let ok = mm >= m_min - 1e-6 && mm <= m_max + 1e-6;
         let status_text = if ok {
             "合格（在公差带内）".into()
@@ -580,5 +570,32 @@ mod tests {
         assert!(res.m_basic < res.d);
         assert!(res.m_max > res.m_min);
         assert!(res.rev_m.is_some());
+    }
+
+    #[test]
+    fn test_45deg_spline_and_exact_pin_reverse_roundtrip() {
+        // 45° 花键应正常计算不被拒绝
+        let sp45 = SpanPinInput {
+            kind: GearKind::Internal,
+            mn: 1.0,
+            z: 24,
+            alpha_n_deg: 45.0,
+            ha_star: 0.4,
+            c_star: 0.2,
+            dev_mode: DeviationMode::DirectUm,
+            direct_ess_um: 60.0,
+            direct_esi_um: 20.0,
+            ..Default::default()
+        };
+        let r45 = calculate(&sp45).unwrap();
+        assert!(r45.m_max > r45.m_min);
+
+        // 精确解析反算：代入 m_max 反算得到的 Δsn 应精确等于 ess_mm（零线性截断误差）
+        let mut check_in = sp45.clone();
+        check_in.measured_m = Some(r45.m_max);
+        let r_chk = calculate(&check_in).unwrap();
+        let rev = r_chk.rev_m.unwrap();
+        assert!(rev.in_tolerance);
+        assert!((rev.delta_sn_mm - 0.060).abs() < 1e-6, "delta_sn={}", rev.delta_sn_mm);
     }
 }

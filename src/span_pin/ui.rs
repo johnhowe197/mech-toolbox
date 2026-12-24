@@ -86,12 +86,15 @@ impl SpanPinApp {
         alpha_n_deg: f64,
         beta_deg: f64,
         x: f64,
+        ha_star: f64,
+        c_star: f64,
         b: f64,
         ess_mm: f64,
         esi_mm: f64,
         pin_d: Option<f64>,
         code_info: Option<(ToothThicknessCode, ToothToleranceCode, u8)>,
         fw_um: Option<f64>,
+        ref_center_dist: Option<f64>,
         source_label: &str,
     ) -> String {
         self.input.kind = kind;
@@ -100,7 +103,10 @@ impl SpanPinApp {
         self.input.alpha_n_deg = alpha_n_deg;
         self.input.beta_deg = beta_deg;
         self.input.x = x;
+        self.input.ha_star = ha_star;
+        self.input.c_star = c_star;
         self.input.b = b.max(10.0);
+        self.input.ref_center_dist = ref_center_dist;
         self.input.direct_ess_mm = ess_mm;
         self.input.direct_esi_mm = esi_mm;
         self.input.direct_ess_um = ess_mm * 1000.0;

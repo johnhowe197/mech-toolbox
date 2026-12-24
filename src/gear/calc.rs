@@ -460,26 +460,10 @@ pub fn calc_wk(mn: f64, alpha_n: f64, alpha_t: f64, z: u32, x: f64, k: u32) -> f
     mn * alpha_n.cos() * (PI * (kf - 0.5) + zf * inv(alpha_t) + 2.0 * x * alpha_n.tan())
 }
 
-/// 计算推荐跨测齿数 k（法面当量齿数标准公式）
+/// 计算推荐跨测齿数 k（法面当量齿数标准公式，使切点落在分度圆附近）
 pub fn recommended_k(z: u32, alpha_n: f64, beta: f64, x: f64) -> u32 {
     let zf = z as f64;
-    let zv = zf / beta.cos().powi(3);
-    // 精确展开公式近似 (直齿时 zv = z)
-    let k_float = (zv * (alpha_n.cos() / alpha_n.tan() - 0.0) * 0.0)
-        + zv * (alpha_n / PI)
-        + 0.5
-        + 2.0 * x * alpha_n.sin() / (PI * alpha_n.cos());
-    // 修正为通用教科书精确公式: k = z_v * alpha_n / pi + 0.5 + ...
-    // 对直齿 20° z=20, x=0: 20*0.349066/3.14159 + 0.5 = 2.722 -> 3
-    let _ = k_float;
-    let k_std = zv * (alpha_n.tan() - alpha_n) / PI; // inv(alpha) part
-    let _ = k_std;
-    let alpha_tw = alpha_n;
-    // 标准推荐公式: k = (1/180)*alpha_n_deg*z_v + 0.5 (或包含变位修正)
-    let base_k = zf / (180.0 * beta.cos().powi(3))
-        * (alpha_tw.to_degrees() + 0.0)
-        + 0.5;
-    // 更精确的变位修正 (使切点落在分度圆附近):
+    let base_k = zf / (180.0 * beta.cos().powi(3)) * alpha_n.to_degrees() + 0.5;
     let k_corr = base_k + 2.0 * x * alpha_n.tan() / PI;
     let k_rounded = k_corr.round() as i32;
     k_rounded.clamp(1, (z.saturating_sub(1)).max(1) as i32) as u32
@@ -502,7 +486,8 @@ fn calc_over_pins(
     let db = d * alpha_t.cos();
     let d_eff = pin_d / beta_b.cos(); // 斜齿轮等效端面量棒直径
     let inv_alpha_m = if is_internal {
-        inv(alpha_t) - (d_eff / db) + (PI / (2.0 * zf)) - (2.0 * x * alpha_n.tan() / zf)
+        // 内齿轮齿槽宽 e_t = m_t*(π/2 + 2x·tan αn)，正变位槽宽增大、棒间距增大
+        inv(alpha_t) - (d_eff / db) + (PI / (2.0 * zf)) + (2.0 * x * alpha_n.tan() / zf)
     } else {
         inv(alpha_t) + (d_eff / db) - (PI / (2.0 * zf)) + (2.0 * x * alpha_n.tan() / zf)
     };
@@ -674,8 +659,8 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
     };
 
     let (ha1, hf1, da1, df1, ha2, hf2, da2, df2) = if is_int {
-        // 内啮合：外齿轮 1 与内齿轮 2
-        let ha1 = (ha_star_1 + x1 + delta_y) * mn;
+        // 内啮合：外齿轮 1 与内齿轮 2（顶隙守恒：c1 = c2 = c*·mn）
+        let ha1 = (ha_star_1 + x1 - delta_y) * mn;
         let hf1 = (ha_star_1 + input.c_star - x1) * mn;
         let da1 = d1 + 2.0 * ha1;
         let df1 = d1 - 2.0 * hf1;
@@ -700,7 +685,7 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
 
     // 实际径向顶隙
     let (clearance_1, clearance_2) = if is_int {
-        ((df2 - da1) * 0.5 - a_prime, (da2 - df1) * 0.5 + a_prime)
+        ((df2 - da1) * 0.5 - a_prime, (da2 - df1) * 0.5 - a_prime)
     } else {
         (a_prime - 0.5 * (da1 + df2), a_prime - 0.5 * (da2 + df1))
     };
@@ -712,8 +697,7 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
     let eps_alpha = if is_int {
         let t1 = (da1 * da1 - db1 * db1).sqrt();
         let t2 = (da2 * da2 - db2 * db2).sqrt();
-        (t1 - t2 - (d2 - d1) * alpha_wt.sin()) / (2.0 * pbt)
-            + ((dw2 - dw1) * alpha_wt.sin() - (d2 - d1) * alpha_wt.sin()) / (2.0 * pbt)
+        (t1 - t2 + 2.0 * a_prime * alpha_wt.sin()) / (2.0 * pbt)
     } else {
         let t1 = (da1 * da1 - db1 * db1).sqrt();
         let t2 = (da2 * da2 - db2 * db2).sqrt();
@@ -723,52 +707,55 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
     let eps_beta = b_eff * beta.sin() / pn;
     let eps_gamma = eps_alpha + eps_beta;
 
-    // 7. 滑动率
+    // 7. 滑动率与渐开线根部干涉校验
     let ra1 = da1 * 0.5;
     let rb1 = db1 * 0.5;
     let ra2 = da2 * 0.5;
     let rb2 = db2 * 0.5;
     let aw_sin = a_prime * alpha_wt.sin();
+    let s1 = (ra1 * ra1 - rb1 * rb1).sqrt();
+    let s2 = (ra2 * ra2 - rb2 * rb2).sqrt();
     let (eta1_max, eta2_max) = if is_int {
-        let n1p = (ra1 * ra1 - rb1 * rb1).sqrt();
-        let n2p = (ra2 * ra2 - rb2 * rb2).sqrt();
-        let d_n1 = n1p - aw_sin;
-        let denom1 = n1p;
-        let eta1 = if denom1.abs() > 1e-9 {
-            ((1.0 - 1.0 / ratio_u) * d_n1 / denom1).abs()
+        // 内啮合：B2(内齿顶) 处小齿轮齿根 ρ1 = s2 - a'*sin(α'wt)；B1(小齿顶) 处内齿轮齿根 ρ2 = s1 + a'*sin(α'wt)
+        let rho1_b2 = s2 - aw_sin;
+        let eta1 = if rho1_b2 > 1e-9 {
+            1.0 - s2 / (ratio_u * rho1_b2)
         } else {
-            0.0
+            warnings.push(EngineeringWarning {
+                level: WarningLevel::Error,
+                text: "内啮合发生渐开线根部干涉（内齿轮齿顶越过小齿轮基圆切点 N₁），请增大变位或齿数差".into(),
+            });
+            -99.9
         };
-        let d_n2 = n2p - aw_sin;
-        let eta2 = if n2p.abs() > 1e-9 {
-            ((1.0 - ratio_u) * d_n2 / n2p).abs()
+        let rho2_b1 = s1 + aw_sin;
+        let eta2 = if rho2_b1 > 1e-9 {
+            1.0 - (ratio_u * s1) / rho2_b1
         } else {
             0.0
         };
         (eta1, eta2)
     } else {
-        // B2 点小齿轮齿根滑动率与 B1 点大齿轮齿根滑动率
-        let s1 = (ra1 * ra1 - rb1 * rb1).sqrt();
-        let s2 = (ra2 * ra2 - rb2 * rb2).sqrt();
+        // 外啮合：B2 点小齿轮齿根滑动率与 B1 点大齿轮齿根滑动率
         let u = ratio_u;
-        let eta_root_1 = {
-            let num = (1.0 + u) * (aw_sin - s2);
-            let den = aw_sin - s2;
-            let b = s2 - aw_sin;
-            let _ = num;
-            let _ = den;
-            // 标准公式: η_1 = 1 - (1/u) * (s2 / (aw_sin - s2))
-            if (aw_sin - s2).abs() > 1e-9 {
-                1.0 - (1.0 / u) * (s2 / (aw_sin - s2))
-            } else {
-                let _ = b;
-                99.9
-            }
-        };
-        let eta_root_2 = if (aw_sin - s1).abs() > 1e-9 {
-            1.0 - u * (s1 / (aw_sin - s1))
+        let rho1_b2 = aw_sin - s2;
+        let eta_root_1 = if rho1_b2 > 1e-9 {
+            1.0 - (1.0 / u) * (s2 / rho1_b2)
         } else {
-            99.9
+            warnings.push(EngineeringWarning {
+                level: WarningLevel::Error,
+                text: "小齿轮齿根发生渐开线干涉（大齿轮齿顶越过极限啮合点 N₁），请增大正变位或中心距".into(),
+            });
+            -99.9
+        };
+        let rho2_b1 = aw_sin - s1;
+        let eta_root_2 = if rho2_b1 > 1e-9 {
+            1.0 - u * (s1 / rho2_b1)
+        } else {
+            warnings.push(EngineeringWarning {
+                level: WarningLevel::Error,
+                text: "大齿轮齿根发生渐开线干涉（小齿轮齿顶越过极限啮合点 N₂），请调整变位系数".into(),
+            });
+            -99.9
         };
         (eta_root_1, eta_root_2)
     };
@@ -809,24 +796,18 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
         let sc = mn * zv * phi_v.sin();
         let hc = ha + 0.5 * mn * zv * (1.0 - phi_v.cos());
 
-        // 固定弦齿厚与固定弦齿高
+        // 固定弦齿厚与固定弦齿高（内齿轮变位符号与外齿轮相反）
+        let x_signed = if is_internal { -x } else { x };
         let s_bar_c = mn
-            * ((PI * 0.5 + 2.0 * x * alpha_n.tan()) * alpha_n.cos().powi(2));
+            * ((PI * 0.5 + 2.0 * x_signed * alpha_n.tan()) * alpha_n.cos().powi(2));
         let h_bar_c = ha - 0.5 * s_bar_c * alpha_n.tan();
 
-        // 公法线与跨测齿数
-        let k_auto = recommended_k(z, alpha_n, beta, x);
+        // 公法线与跨测齿数（内齿轮为跨槽公法线参考）
+        let k_auto = recommended_k(z, alpha_n, beta, x_signed);
         let k = custom_k.unwrap_or(k_auto).clamp(1, z.saturating_sub(1).max(1));
-        let wk = calc_wk(mn, alpha_n, alpha_t, z, if is_internal { -x } else { x }, k);
+        let wk = calc_wk(mn, alpha_n, alpha_t, z, x_signed, k);
         let wk_prev = if k > 1 {
-            Some(calc_wk(
-                mn,
-                alpha_n,
-                alpha_t,
-                z,
-                if is_internal { -x } else { x },
-                k - 1,
-            ))
+            Some(calc_wk(mn, alpha_n, alpha_t, z, x_signed, k - 1))
         } else {
             None
         };
@@ -835,7 +816,7 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
             alpha_n,
             alpha_t,
             z,
-            if is_internal { -x } else { x },
+            x_signed,
             (k + 1).min(z.saturating_sub(1).max(1)),
         );
         let wk_min_width = wk * beta_b.sin() + 5.0;
@@ -851,10 +832,10 @@ pub fn calculate(input: &GearInput) -> Result<GearResult, String> {
             mn, mt, alpha_n, alpha_t, beta_b, z, x, pin_d, is_internal,
         );
 
-        // 齿顶圆齿厚
+        // 齿顶圆齿厚（内齿轮使用端面齿厚 st）
         let alpha_at = (db / da).clamp(-1.0, 1.0).acos();
         let sat = if is_internal {
-            da * (en / d + inv(alpha_at) - inv(alpha_t))
+            da * (st / d + inv(alpha_at) - inv(alpha_t))
         } else {
             da * (st / d + inv(alpha_t) - inv(alpha_at))
         };
@@ -1261,6 +1242,24 @@ mod tests {
         assert!(res.g2.da < res.g2.d);
         assert!(res.g2.df > res.g2.d);
         assert!(res.shaper_check.is_some());
+        // 核验内啮合重合度、双侧顶隙守恒及内齿轮齿顶圆齿厚
+        assert!(res.eps_alpha > 1.8 && res.eps_alpha < 2.2, "eps_alpha={}", res.eps_alpha);
+        assert!((res.clearance_1 - 0.25 * 2.5).abs() < 1e-6, "c1={}", res.clearance_1);
+        assert!((res.clearance_2 - 0.25 * 2.5).abs() < 1e-6, "c2={}", res.clearance_2);
+        assert!(res.g2.s_an > 0.25 * 2.5);
+
+        // 带变位内啮合（x2 - x1 != 0）亦应满足双侧顶隙守恒
+        let shifted = GearInput {
+            x1: 0.2,
+            x2: 0.6,
+            ..input
+        };
+        let r_shift = calculate(&shifted).unwrap();
+        assert!((r_shift.clearance_1 - 0.25 * 2.5).abs() < 1e-5, "shift c1={}", r_shift.clearance_1);
+        assert!((r_shift.clearance_2 - 0.25 * 2.5).abs() < 1e-5, "shift c2={}", r_shift.clearance_2);
+        assert!(r_shift.eps_alpha > 1.4 && r_shift.eps_alpha < 2.3);
+        // 内齿轮正变位越大，齿顶齿厚越薄（非齿槽宽）
+        assert!(r_shift.g2.s_an < res.g2.s_an);
     }
 
     #[test]

@@ -121,12 +121,19 @@ pub fn generate_csv_report(res: &SplineResult) -> String {
     push(&mut s, "几何", "小径 Dii/Die", format!("{:.4}", res.dii), format!("{:.4}", res.die), "mm");
     push(&mut s, "几何", "基本齿槽宽/齿厚", format!("{:.4}", res.e_basic), format!("{:.4}", res.s_basic), "mm");
     push(&mut s, "公差", "作用极限 Ev_min/Sv_max", format!("{:.4}", res.ev_min), format!("{:.4}", res.sv_max), "mm");
+    push(&mut s, "公差", "实际基准 E_min/S_max", format!("{:.4}", res.e_min), format!("{:.4}", res.s_max), "mm");
     push(&mut s, "公差", "实际极限 E_max/S_min", format!("{:.4}", res.e_max), format!("{:.4}", res.s_min), "mm");
+    push(&mut s, "公差", "加工公差 T", format!("{:.4}", res.mach_tol_mm), format!("{:.4}", res.mach_tol_mm), "mm");
+    push(&mut s, "公差", "综合公差 λ", format!("{:.4}", res.lambda_mm), format!("{:.4}", res.lambda_mm), "mm");
+    push(&mut s, "公差", "总公差 T+λ", format!("{:.4}", res.total_tol_mm), format!("{:.4}", res.total_tol_mm), "mm");
+    push(&mut s, "公差", "径向跳动 Fr (表B.1)", format!("{}", res.fr_b1_um), format!("{}", res.fr_b1_um), "µm");
     push(&mut s, "测量", "量棒直径 d_re", format!("{:.3}", res.pin_int), format!("{:.3}", res.pin_ext), "mm");
     push(&mut s, "测量", "棒距基本值 Mi/Me", format!("{:.4}", res.mi_basic), format!("{:.4}", res.me_basic), "mm");
     push(&mut s, "测量", "棒距最小 Mi_min/Me_min", format!("{:.4}", res.mi_min), format!("{:.4}", res.me_min), "mm");
     push(&mut s, "测量", "棒距最大 Mi_max/Me_max", format!("{:.4}", res.mi_max), format!("{:.4}", res.me_max), "mm");
     push(&mut s, "测量", "公法线 Wk (基本)", "".into(), format!("{:.4}", res.wk_basic), "mm");
+    push(&mut s, "测量", "公法线最小 Wk_min", "".into(), format!("{:.4}", res.wk_min), "mm");
+    push(&mut s, "测量", "公法线最大 Wk_max", "".into(), format!("{:.4}", res.wk_max), "mm");
     push(&mut s, "强度", "挤压应力 σp", format!("{:.2}", res.strength.crush_stress_mpa), format!("{:.2}", res.strength.crush_stress_mpa), "MPa");
     push(&mut s, "强度", "剪切应力 τ", format!("{:.2}", res.strength.shear_stress_mpa), format!("{:.2}", res.strength.shear_stress_mpa), "MPa");
     s

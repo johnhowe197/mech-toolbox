@@ -398,7 +398,7 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         }
         DinShiftMode::ByShiftCoeff => {
             let x_val = input.x_input;
-            let d_ref_calc = (d + 2.0 * x_val * m + 1.1 * m).round();
+            let d_ref_calc = ((d + 2.0 * x_val * m + 1.1 * m) * 10.0).round() / 10.0;
             (x_val, d_ref_calc)
         }
     };

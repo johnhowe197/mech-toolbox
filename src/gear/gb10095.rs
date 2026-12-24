@@ -116,9 +116,9 @@ impl ToothThicknessCode {
             ToothThicknessCode::E => "E (一般侧隙)",
             ToothThicknessCode::F => "F (常用标准)",
             ToothThicknessCode::G => "G (较小侧隙)",
-            ToothThicknessCode::H => "H (极小侧隙)",
-            ToothThicknessCode::J => "J (零/微隙)",
-            ToothThicknessCode::K => "K (精密无隙)",
+            ToothThicknessCode::H => "H (零上偏差)",
+            ToothThicknessCode::J => "J (微过盈/过渡)",
+            ToothThicknessCode::K => "K (过盈/无隙)",
         }
     }
 
@@ -135,17 +135,17 @@ impl ToothThicknessCode {
         }
     }
 
-    /// 相对于标准齿厚上偏差的基础倍数系数（负值表示减薄）
+    /// 相对于标准齿厚上偏差的基础倍数系数（遵循 GB 10095-88：H 为零上偏差 Ess=0，C~G 为负，J/K 为正过渡）
     fn ess_multiplier(self) -> f64 {
         match self {
             ToothThicknessCode::C => 2.2,
             ToothThicknessCode::D => 1.65,
             ToothThicknessCode::E => 1.25,
             ToothThicknessCode::F => 1.0,
-            ToothThicknessCode::G => 0.65,
-            ToothThicknessCode::H => 0.35,
-            ToothThicknessCode::J => 0.12,
-            ToothThicknessCode::K => 0.0,
+            ToothThicknessCode::G => 0.55,
+            ToothThicknessCode::H => 0.0,
+            ToothThicknessCode::J => -0.15,
+            ToothThicknessCode::K => -0.35,
         }
     }
 }
@@ -762,9 +762,15 @@ pub fn calculate_accuracy(
     b2: f64,
     acc: &AccuracyInput,
 ) -> AccuracyResult {
-    let g1_num = acc.grade_g1.clamp(1, 12);
-    let g2_num = acc.grade_g2.clamp(1, 12);
-    let g3_num = acc.grade_g3.clamp(1, 12);
+    let max_grade = match acc.standard {
+        AccuracyStandard::Gb10095_2022 => 11,
+        AccuracyStandard::Gb10095_1988 => 12,
+    };
+    let clamped_2022 = acc.standard == AccuracyStandard::Gb10095_2022
+        && (acc.grade_g1 > 11 || acc.grade_g2 > 11 || acc.grade_g3 > 11);
+    let g1_num = acc.grade_g1.clamp(1, max_grade);
+    let g2_num = acc.grade_g2.clamp(1, max_grade);
+    let g3_num = acc.grade_g3.clamp(1, max_grade);
     let fa_num = acc.grade_fa.clamp(1, 12);
 
     let code_pair = format!(
@@ -788,8 +794,14 @@ pub fn calculate_accuracy(
     let g2 = calc_single_tol("大齿轮 (z₂)", mn, alpha_n_deg, d2, b2, a_prime, acc, false);
 
     let note = match acc.standard {
-        AccuracyStandard::Gb10095_1988 => "说明：GB 10095-88 模式下，Fp / Fr (R016..R021) / Fi' (R022..R053) / ff / fpt / fpb / Fβ / ±fa 源自原程序 datacl.xdb（已修正笔误）；Fw / fi' / fi'' / Fi'' 与双代号齿厚偏差按关系式估算。".into(),
-        AccuracyStandard::Gb10095_2022 => "说明：GB/T 10095.1—2022 模式（等同 ISO 1328-1:2013）已按标准原文公式 (5)~(12)、附录 E (FrT=0.9FpT)、附录 F (fisT/FisT)、附录 G (fuT=2fpT) 及 5.2.3 圆整规则实现，适用 1~11 级。".into(),
+        AccuracyStandard::Gb10095_1988 => "说明：GB 10095-88 模式下，Fp / Fr (R016..R021) / Fi' (R022..R053) / ff / fpt / fpb / Fβ / ±fa 源自原程序 datacl.xdb（已修正笔误）；Fw / fi' / fi'' / Fi'' 与双代号齿厚偏差（H 为零上偏差）按关系式估算。".into(),
+        AccuracyStandard::Gb10095_2022 => {
+            let mut n = "说明：GB/T 10095.1—2022 模式（等同 ISO 1328-1:2013）已按标准原文公式 (5)~(12)、附录 E (FrT=0.9FpT)、附录 F (fisT/FisT)、附录 G (fuT=2fpT) 及 5.2.3 圆整规则实现，适用 1~11 级；双字母齿厚代号为沿用 GB 10095-88 侧隙估算参考。".to_string();
+            if clamped_2022 {
+                n.push_str("（注：输入等级超过 11 级，已按 2022 版上限 11 级计算）");
+            }
+            n
+        }
     };
 
     AccuracyResult {
@@ -978,5 +990,31 @@ mod tests {
         assert_eq!(res.g1.ess_um, -40.0);
         assert_eq!(res.g1.esi_um, -100.0);
         assert_eq!(res.g1.ts_um, 60.0);
+    }
+
+    #[test]
+    fn test_gb10095_h_zero_ess_and_2022_grade12_clamp() {
+        // GB 10095-88 中 H 代号对应零上偏差 Ess = 0
+        let h_acc = AccuracyInput {
+            standard: AccuracyStandard::Gb10095_1988,
+            grade_g1: 7,
+            tooth_thickness_code: ToothThicknessCode::H,
+            ..Default::default()
+        };
+        let r_h = calculate_accuracy(4.0, 20.0, 130.0, 80.0, 55.0, 180.0, 50.0, &h_acc);
+        assert_eq!(r_h.g1.ess_um, 0.0);
+
+        // GB/T 10095.1-2022 仅定义 1~11 级，传入 12 级应钳位至 11 级并在说明中提示
+        let g12 = AccuracyInput {
+            standard: AccuracyStandard::Gb10095_2022,
+            grade_g1: 12,
+            grade_g2: 12,
+            grade_g3: 12,
+            ..Default::default()
+        };
+        let r12 = calculate_accuracy(4.0, 20.0, 130.0, 80.0, 55.0, 180.0, 50.0, &g12);
+        assert_eq!(r12.grade_g1, 11);
+        assert!(r12.designation.starts_with("11"));
+        assert!(r12.note.contains("11 级"));
     }
 }

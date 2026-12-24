@@ -419,7 +419,8 @@ fn lookup_esv_row(d: f64) -> [i32; 3] {
 }
 
 /// 查原库 Fr4~Fr7 综合偏差/总公差表 (mm)
-fn lookup_fr_table(m: f64, d: f64, grade: u8) -> f64 {
+/// 表结构：4 模数档 × 4 直径档共 16 行 × 3 配合长度档 (≤30 / ≤80 / >80 mm)
+fn lookup_fr_table(m: f64, d: f64, fit_length: f64, grade: u8) -> f64 {
     let table = match grade {
         4 => FR4_TABLE,
         5 => FR5_TABLE,
@@ -444,9 +445,9 @@ fn lookup_fr_table(m: f64, d: f64, grade: u8) -> f64 {
     } else {
         3
     };
-    let col = if d <= 50.0 {
+    let col = if fit_length <= 30.0 {
         0
-    } else if d <= 160.0 {
+    } else if fit_length <= 80.0 {
         1
     } else {
         2
@@ -454,13 +455,16 @@ fn lookup_fr_table(m: f64, d: f64, grade: u8) -> f64 {
     table[m_idx * 4 + d_idx][col]
 }
 
-/// 计算外花键跨棒距 M_e 与敏感系数 dMe/dS
-fn calc_ext_over_pins(m: f64, z: u32, alpha: f64, s_tooth: f64, pin_d: f64) -> (f64, f64) {
+/// 计算外花键跨棒距 M_e、敏感系数 dMe/dS、接触切点圆直径 d_c 与求解是否成功
+fn calc_ext_over_pins(m: f64, z: u32, alpha: f64, s_tooth: f64, pin_d: f64) -> (f64, f64, f64, bool) {
     let zf = z as f64;
     let d = m * zf;
     let db = d * alpha.cos();
     let inv_am = inv(alpha) + (pin_d / db) + (s_tooth / d) - (PI / zf);
-    let am = inv_inv(inv_am.max(1e-8)).unwrap_or(alpha);
+    let (am, ok) = match inv_inv(inv_am) {
+        Ok(v) => (v, true),
+        Err(_) => (alpha, false),
+    };
     let dm = db / am.cos();
     let span = if z % 2 == 0 {
         dm
@@ -468,23 +472,28 @@ fn calc_ext_over_pins(m: f64, z: u32, alpha: f64, s_tooth: f64, pin_d: f64) -> (
         dm * (PI / (2.0 * zf)).cos()
     };
     let me = span + pin_d;
+    let t_len = db * am.tan() - pin_d;
+    let dc = (db * db + t_len * t_len).sqrt();
     // 灵敏度系数 K = dMe / dS
     let k_sens = if z % 2 == 0 {
         alpha.cos() / am.sin()
     } else {
         alpha.cos() * (PI / (2.0 * zf)).cos() / am.sin()
     };
-    (me, k_sens)
+    (me, k_sens, dc, ok && t_len > 0.0)
 }
 
-/// 计算内花键棒间距 M_i 与敏感系数 dMi/dE
-fn calc_int_between_pins(m: f64, z: u32, alpha: f64, e_space: f64, pin_d: f64) -> (f64, f64) {
+/// 计算内花键棒间距 M_i、敏感系数 dMi/dE、接触切点圆直径 d_c 与求解是否成功
+fn calc_int_between_pins(m: f64, z: u32, alpha: f64, e_space: f64, pin_d: f64) -> (f64, f64, f64, bool) {
     let zf = z as f64;
     let d = m * zf;
     let db = d * alpha.cos();
     // 标准内花键公式: inv(α_Mi) = inv(α) + E/D - d_re/Db
     let inv_am = inv(alpha) + (e_space / d) - (pin_d / db);
-    let am = inv_inv(inv_am.max(1e-8)).unwrap_or(alpha);
+    let (am, ok) = match inv_inv(inv_am) {
+        Ok(v) => (v, true),
+        Err(_) => (alpha, false),
+    };
     let dm = db / am.cos();
     let span = if z % 2 == 0 {
         dm
@@ -492,12 +501,14 @@ fn calc_int_between_pins(m: f64, z: u32, alpha: f64, e_space: f64, pin_d: f64) -
         dm * (PI / (2.0 * zf)).cos()
     };
     let mi = span - pin_d;
+    let t_len = db * am.tan() + pin_d;
+    let dc = (db * db + t_len * t_len).sqrt();
     let k_sens = if z % 2 == 0 {
         alpha.cos() / am.sin()
     } else {
         alpha.cos() * (PI / (2.0 * zf)).cos() / am.sin()
     };
-    (mi, k_sens)
+    (mi, k_sens, dc, ok)
 }
 
 /// 计算外花键公法线长度 Wk
@@ -567,6 +578,19 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
             if input.tol_grade < 4 || input.tol_grade > 7 {
                 warnings.push("GB/T 3478.1—2008 标准公差等级为 4 ~ 7 级".into());
             }
+            if ((input.alpha_deg - 37.5).abs() < 0.5 || (input.alpha_deg - 45.0).abs() < 0.5)
+                && input.root_form == RootForm::Flat
+            {
+                warnings.push(
+                    "GB/T 3478.1—2008 中 37.5° / 45° 压力角仅规定圆齿根 (R)，已按标准圆齿根尺寸计算".into(),
+                );
+            }
+        }
+        if input.x.abs() > 1e-6 {
+            warnings.push(format!(
+                "当前变位系数 x={:+.4} 仅作用于基本齿厚/齿槽宽（切向变位），大小径仍按标准模数公式计算",
+                input.x
+            ));
         }
     } else if db_data::lookup_jaso(m, z).is_none() {
         warnings.push(format!(
@@ -634,7 +658,7 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
     // 查 1995 参考表 (兼容旧版) 与 2008 官方表 (表 22~25 & 表 B.1)
     let esv_row = lookup_esv_row(d);
     let esv_2008_row = gb3478_2008::lookup_esv_row_2008(d);
-    let fr_val = lookup_fr_table(m, d, input.tol_grade.clamp(4, 7));
+    let fr_val = lookup_fr_table(m, d, input.fit_length, input.tol_grade.clamp(4, 7));
     let fr_b1_um = gb3478_2008::lookup_fr_b1_um(m, d, input.fr_grade);
     let fbeta_table22_um =
         gb3478_2008::lookup_fbeta_table22_um(input.fit_length, input.tol_grade.clamp(4, 7));
@@ -726,7 +750,7 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
                 ExtFitClass::H | ExtFitClass::Js | ExtFitClass::K => 0.0,
             };
             let die_dev_mm = match input.ext_fit {
-                ExtFitClass::Js => esv_mm / alpha.tan(),
+                ExtFitClass::Js | ExtFitClass::K => esv_mm / alpha.tan(),
                 _ => radial_dev_mm,
             };
 
@@ -773,9 +797,9 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
     let s_min = sv_max - total_tol_mm;
     let sv_min = s_min + lambda_mm;
 
-    let cv_min_um = (ev_min - sv_max) * 1000.0;
+    let cv_min_um = -esv_mm * 1000.0; // 纯配合公差带最小作用齿隙 (不含附加齿隙系数)
     let cv_max_um = (e_max - s_min) * 1000.0;
-    let c_eff_min_um = cv_min_um + input.backlash_factor * m * 1000.0;
+    let c_eff_min_um = (ev_min - sv_max) * 1000.0; // 含附加齿隙系数 backlash_factor 的最小作用齿隙
 
     // 推荐量棒直径（2008 版优先按附录 C 第 l 步精确公式，圆整到 0.1/0.05 mm）
     let d_ci_ce = (dee + dii) * 0.5;
@@ -812,14 +836,24 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
     let pin_ext = input.custom_pin_ext.filter(|&v| v > 0.0).unwrap_or(pin_ext_rec);
 
     // 内花键实际棒间距极限对应 E_min / E_max（含综合公差 λ）
-    let (mi_basic, mi_k) = calc_int_between_pins(m, z, alpha, e_basic, pin_int);
-    let (mi_max, _) = calc_int_between_pins(m, z, alpha, e_max, pin_int);
-    let (mi_min, _) = calc_int_between_pins(m, z, alpha, e_min, pin_int);
+    let (mi_basic, mi_k, mi_dc, mi_ok) = calc_int_between_pins(m, z, alpha, e_basic, pin_int);
+    let (mi_max, _, _, mi_max_ok) = calc_int_between_pins(m, z, alpha, e_max, pin_int);
+    let (mi_min, _, _, mi_min_ok) = calc_int_between_pins(m, z, alpha, e_min, pin_int);
+    if !(mi_ok && mi_max_ok && mi_min_ok) || mi_dc <= dii || mi_dc >= dei {
+        warnings.push(format!(
+            "内花键量棒直径 d_re={pin_int:.3} mm 求解异常或切点圆 d_c={mi_dc:.3} mm 超出有效齿廓 ({dii:.3}~{dei:.3} mm)，建议更换量棒直径"
+        ));
+    }
 
     // 外花键实际跨棒距极限对应 S_min / S_max（含综合公差 λ）
-    let (me_basic, me_k) = calc_ext_over_pins(m, z, alpha, s_basic, pin_ext);
-    let (me_max, _) = calc_ext_over_pins(m, z, alpha, s_max, pin_ext);
-    let (me_min, _) = calc_ext_over_pins(m, z, alpha, s_min, pin_ext);
+    let (me_basic, me_k, me_dc, me_ok) = calc_ext_over_pins(m, z, alpha, s_basic, pin_ext);
+    let (me_max, _, _, me_max_ok) = calc_ext_over_pins(m, z, alpha, s_max, pin_ext);
+    let (me_min, _, _, me_min_ok) = calc_ext_over_pins(m, z, alpha, s_min, pin_ext);
+    if !(me_ok && me_max_ok && me_min_ok) || me_dc <= db || me_dc >= dee {
+        warnings.push(format!(
+            "外花键量棒直径 d_re={pin_ext:.3} mm 求解异常或切点圆 d_c={me_dc:.3} mm 超出有效齿廓 ({db:.3}~{dee:.3} mm)，建议更换量棒直径"
+        ));
+    }
 
     let k_auto = recommend_spline_k(z, input.alpha_deg);
     let k_span = input.custom_k.unwrap_or(k_auto).clamp(1, z.saturating_sub(1).max(1));
@@ -941,14 +975,16 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
     let k_total = input.ka * input.km * input.k_alpha;
     let crush_stress = 2000.0 * torque_nm * k_total / (d * zf * input.fit_length * h_w);
     let shear_stress = 2000.0 * torque_nm * k_total / (d * zf * input.fit_length * s_basic.max(0.1));
-    let torsion_stress = 16000.0 * torque_nm / (PI * die.max(1.0).powi(3));
+    let torsion_stress = 16000.0 * torque_nm * input.ka / (PI * die.max(1.0).powi(3));
 
+    let sigma_b_cap = input.sigma_b_mpa.max(100.0);
     let allow_crush = if input.is_sliding_under_load {
-        (input.sigma_s_mpa * 0.12).max(20.0)
+        (input.sigma_s_mpa * 0.12).min(sigma_b_cap * 0.10).max(20.0)
     } else {
-        (input.sigma_s_mpa * 0.35).max(50.0)
+        (input.sigma_s_mpa * 0.35).min(sigma_b_cap * 0.28).max(50.0)
     };
-    let allow_shear = (input.sigma_s_mpa * 0.32).max(40.0);
+    let allow_shear = (input.sigma_s_mpa * 0.32).min(sigma_b_cap * 0.22).max(40.0);
+    let allow_torsion = (input.sigma_s_mpa * 0.25).min(sigma_b_cap * 0.15).max(30.0);
     let crush_sf = if crush_stress > 1e-6 { allow_crush / crush_stress } else { 99.9 };
     let shear_sf = if shear_stress > 1e-6 { allow_shear / shear_stress } else { 99.9 };
     let crush_ok = crush_stress <= allow_crush;
@@ -962,6 +998,12 @@ pub fn calculate(input: &SplineInput) -> Result<SplineResult, String> {
     if !shear_ok {
         warnings.push(format!(
             "齿根剪切应力超限：τ={shear_stress:.1} MPa > [τ]={allow_shear:.1} MPa"
+        ));
+    }
+    if torsion_stress > allow_torsion {
+        warnings.push(format!(
+            "外花键轴心扭转切应力偏高：τt={torsion_stress:.1} MPa > 参考许用值 {allow_torsion:.1} MPa（已计入 KA={:.2}）",
+            input.ka
         ));
     }
     if input.fit_length > 1.5 * d {
@@ -1287,5 +1329,24 @@ mod tests {
         let mut bad = SplineInput::default();
         bad.z = 3;
         assert!(calculate(&bad).is_err());
+    }
+
+    #[test]
+    fn test_backlash_factor_not_double_counted_and_pin_warning() {
+        let input = SplineInput {
+            standard: SplineStandard::Gb3478_2008,
+            m: 2.0,
+            z: 20,
+            alpha_deg: 30.0,
+            ext_fit: ExtFitClass::H,
+            backlash_factor: 0.05, // 0.05 * 2.0 = 0.100 mm = 100 µm
+            custom_pin_ext: Some(0.1), // 极端小量棒，应触发越界告警
+            ..Default::default()
+        };
+        let res = calculate(&input).unwrap();
+        // H 配合 esv=0，纯公差带最小作用齿隙 cv_min_um = 0，含附加齿隙 c_eff_min_um = 100 µm（不再翻倍为 200）
+        assert!((res.cv_min_um - 0.0).abs() < 1e-6);
+        assert!((res.c_eff_min_um - 100.0).abs() < 1e-6);
+        assert!(res.warnings.iter().any(|w| w.contains("外花键量棒直径")));
     }
 }

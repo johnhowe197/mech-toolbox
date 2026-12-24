@@ -1,6 +1,6 @@
 //! 计算结果文本报告 (TXT) 与结构化表格 (CSV) 导出生成。
 
-use crate::gear::gb10095::AccuracyResult;
+use crate::gear::gb10095::{AccuracyResult, AccuracyStandard};
 use crate::gear::calc::{GearInput, GearResult};
 
 pub fn generate_text_report(input: &GearInput, res: &GearResult, acc: &AccuracyResult) -> String {
@@ -29,7 +29,7 @@ pub fn generate_text_report(input: &GearInput, res: &GearResult, acc: &AccuracyR
     s.push_str(&format!("  齿顶高变动系数 Δy:    {:+.4}\n", res.delta_y));
     s.push_str(&format!("  端面重合度 εα:        {:.4}\n", res.eps_alpha));
     s.push_str(&format!("  轴向重合度 εβ:        {:.4}\n", res.eps_beta));
-    s.push_str(&format!("  总重合度 εy:          {:.4}\n", res.eps_gamma));
+    s.push_str(&format!("  总重合度 εγ:          {:.4}\n", res.eps_gamma));
     s.push_str(&format!("  精度等级代号:         {}\n\n", acc.designation));
 
     s.push_str("【二、小齿轮 / 大齿轮几何与测量参数对照】\n");
@@ -66,9 +66,13 @@ pub fn generate_text_report(input: &GearInput, res: &GearResult, acc: &AccuracyR
         s.push_str(&format!("  {:<22} {:>14} {:>14}\n", name, v1, v2));
     }
 
-    s.push_str(&format!("\n【三、GB 10095-88 精度公差与偏差 (单位: µm)】\n"));
+    let std_title = match acc.standard {
+        AccuracyStandard::Gb10095_2022 => "GB/T 10095.1—2022 (ISO 1328-1:2013)",
+        AccuracyStandard::Gb10095_1988 => "GB 10095-88",
+    };
+    s.push_str(&format!("\n【三、{std_title} 精度公差与偏差 (单位: µm)】\n"));
     s.push_str(&format!("  精度代号: {}    中心距极限偏差 ±fa: ±{:.1} µm\n", acc.designation, acc.fa_center_um));
-    let trows: Vec<(&str, f64, f64)> = vec![
+    let mut trows: Vec<(&str, f64, f64)> = vec![
         ("Fp 齿距累积总公差 [I]", acc.g1.fp_cum_um, acc.g2.fp_cum_um),
         ("Fi' 切向综合总公差 [I]", acc.g1.fi_prime_tot, acc.g2.fi_prime_tot),
         ("Fr 齿圈径向跳动公差 [I]", acc.g1.fr_um, acc.g2.fr_um),
@@ -76,15 +80,26 @@ pub fn generate_text_report(input: &GearInput, res: &GearResult, acc: &AccuracyR
         ("Fi'' 径向综合总公差 [I]", acc.g1.fi_dprime_tot, acc.g2.fi_dprime_tot),
         ("±fpt 齿距极限偏差 [II]", acc.g1.fpt_um, acc.g2.fpt_um),
         ("±fpb 基节极限偏差 [II]", acc.g1.fpb_um, acc.g2.fpb_um),
-        ("ff 齿形公差 [II]", acc.g1.ff_um, acc.g2.ff_um),
-        ("fi' 一齿切向综合公差 [II]", acc.g1.fi_prime_one, acc.g2.fi_prime_one),
-        ("fi'' 一齿径向综合公差 [II]", acc.g1.fi_dprime_one, acc.g2.fi_dprime_one),
-        ("Fβ 齿向公差 [III]", acc.g1.f_beta_um, acc.g2.f_beta_um),
+        ("Fα/ff 齿廓总公差 [II]", acc.g1.ff_um, acc.g2.ff_um),
+    ];
+    if acc.standard == AccuracyStandard::Gb10095_2022 {
+        trows.push(("ffαT 齿廓形状公差 [2022]", acc.g1.ff_alpha_um, acc.g2.ff_alpha_um));
+        trows.push(("±fHαT 齿廓倾斜公差 [2022]", acc.g1.fh_alpha_um, acc.g2.fh_alpha_um));
+        trows.push(("fuT 相邻齿距差公差 [2022]", acc.g1.fu_um, acc.g2.fu_um));
+    }
+    trows.push(("fi' 一齿切向综合公差 [II]", acc.g1.fi_prime_one, acc.g2.fi_prime_one));
+    trows.push(("fi'' 一齿径向综合公差 [II]", acc.g1.fi_dprime_one, acc.g2.fi_dprime_one));
+    trows.push(("Fβ 螺旋线/齿向总公差 [III]", acc.g1.f_beta_um, acc.g2.f_beta_um));
+    if acc.standard == AccuracyStandard::Gb10095_2022 {
+        trows.push(("ffβT 螺旋线形状公差 [2022]", acc.g1.ff_beta_um, acc.g2.ff_beta_um));
+        trows.push(("±fHβT 螺旋线倾斜公差 [2022]", acc.g1.fh_beta_um, acc.g2.fh_beta_um));
+    }
+    trows.extend_from_slice(&[
         ("Ess 齿厚上偏差", acc.g1.ess_um, acc.g2.ess_um),
         ("Esi 齿厚下偏差", acc.g1.esi_um, acc.g2.esi_um),
         ("Ews 公法线上偏差", acc.g1.ews_um, acc.g2.ews_um),
         ("Ewi 公法线下偏差", acc.g1.ewi_um, acc.g2.ewi_um),
-    ];
+    ]);
     s.push_str(&format!("  {:<26} {:>12} {:>12}\n", "公差/偏差项目", "小齿轮", "大齿轮"));
     s.push_str("  ------------------------------------------------------\n");
     for (n, a, b) in trows {
@@ -102,6 +117,23 @@ pub fn generate_text_report(input: &GearInput, res: &GearResult, acc: &AccuracyR
     s.push_str(&format!("  节圆线速度 v:     {:.3} m/s\n", res.forces.pitch_velocity_ms));
     s.push_str(&format!("  旋向(小/大):      {} / {}\n", res.forces.hand1.label(), res.forces.hand2.label()));
     s.push_str(&format!("  小齿轮轴向力方向: {}\n", res.forces.fa1_dir));
+
+    if let Some(sc) = &res.shaper_check {
+        s.push_str("\n【内齿轮插齿刀校核】\n");
+        s.push_str(&format!(
+            "  插齿中心距 a'0:   {:.4} mm | 啮合角 α't0: {:.4}°\n",
+            sc.center_dist_0, sc.alpha_wt0_deg
+        ));
+        s.push_str(&format!(
+            "  齿顶间隙: {} | 渐开线干涉: {} | 过渡曲线干涉: {}\n",
+            if sc.tip_clearance_ok { "合格" } else { "异常" },
+            if sc.involute_interference_ok { "合格" } else { "风险" },
+            if sc.trochoid_interference_ok { "合格" } else { "风险" }
+        ));
+        for note in &sc.notes {
+            s.push_str(&format!("  - {note}\n"));
+        }
+    }
 
     if !res.warnings.is_empty() {
         s.push_str("\n【五、工程提示与校验】\n");
@@ -129,7 +161,7 @@ pub fn generate_csv_report(res: &GearResult, acc: &AccuracyResult) -> String {
     push_pair(&mut s, "基本", "啮合角 α't", format!("{:.4}", res.alpha_wt_deg), "".into(), "°");
     push_pair(&mut s, "基本", "端面重合度 εα", format!("{:.4}", res.eps_alpha), "".into(), "");
     push_pair(&mut s, "基本", "轴向重合度 εβ", format!("{:.4}", res.eps_beta), "".into(), "");
-    push_pair(&mut s, "基本", "总重合度 εy", format!("{:.4}", res.eps_gamma), "".into(), "");
+    push_pair(&mut s, "基本", "总重合度 εγ", format!("{:.4}", res.eps_gamma), "".into(), "");
 
     push_pair(&mut s, "几何", "齿数 z", format!("{}", res.g1.z), format!("{}", res.g2.z), "");
     push_pair(&mut s, "几何", "变位系数 x", format!("{:+.4}", res.g1.x), format!("{:+.4}", res.g2.x), "");
@@ -147,8 +179,17 @@ pub fn generate_csv_report(res: &GearResult, acc: &AccuracyResult) -> String {
     push_pair(&mut s, "精度", "Fp 齿距累积总公差", format!("{:.1}", acc.g1.fp_cum_um), format!("{:.1}", acc.g2.fp_cum_um), "µm");
     push_pair(&mut s, "精度", "±fpt 齿距极限偏差", format!("{:.1}", acc.g1.fpt_um), format!("{:.1}", acc.g2.fpt_um), "µm");
     push_pair(&mut s, "精度", "±fpb 基节极限偏差", format!("{:.1}", acc.g1.fpb_um), format!("{:.1}", acc.g2.fpb_um), "µm");
-    push_pair(&mut s, "精度", "ff 齿形公差", format!("{:.1}", acc.g1.ff_um), format!("{:.1}", acc.g2.ff_um), "µm");
-    push_pair(&mut s, "精度", "Fβ 齿向公差", format!("{:.1}", acc.g1.f_beta_um), format!("{:.1}", acc.g2.f_beta_um), "µm");
+    push_pair(&mut s, "精度", "Fα/ff 齿廓总公差", format!("{:.1}", acc.g1.ff_um), format!("{:.1}", acc.g2.ff_um), "µm");
+    if acc.standard == AccuracyStandard::Gb10095_2022 {
+        push_pair(&mut s, "精度", "ffαT 齿廓形状公差", format!("{:.1}", acc.g1.ff_alpha_um), format!("{:.1}", acc.g2.ff_alpha_um), "µm");
+        push_pair(&mut s, "精度", "±fHαT 齿廓倾斜公差", format!("{:.1}", acc.g1.fh_alpha_um), format!("{:.1}", acc.g2.fh_alpha_um), "µm");
+        push_pair(&mut s, "精度", "fuT 相邻齿距差公差", format!("{:.1}", acc.g1.fu_um), format!("{:.1}", acc.g2.fu_um), "µm");
+    }
+    push_pair(&mut s, "精度", "Fβ 齿向/螺旋线总公差", format!("{:.1}", acc.g1.f_beta_um), format!("{:.1}", acc.g2.f_beta_um), "µm");
+    if acc.standard == AccuracyStandard::Gb10095_2022 {
+        push_pair(&mut s, "精度", "ffβT 螺旋线形状公差", format!("{:.1}", acc.g1.ff_beta_um), format!("{:.1}", acc.g2.ff_beta_um), "µm");
+        push_pair(&mut s, "精度", "±fHβT 螺旋线倾斜公差", format!("{:.1}", acc.g1.fh_beta_um), format!("{:.1}", acc.g2.fh_beta_um), "µm");
+    }
     push_pair(&mut s, "精度", "Ess 齿厚上偏差", format!("{:.1}", acc.g1.ess_um), format!("{:.1}", acc.g2.ess_um), "µm");
     push_pair(&mut s, "精度", "Esi 齿厚下偏差", format!("{:.1}", acc.g1.esi_um), format!("{:.1}", acc.g2.esi_um), "µm");
     push_pair(&mut s, "精度", "±fa 中心距极限偏差", format!("{:.1}", acc.fa_center_um), "".into(), "µm");

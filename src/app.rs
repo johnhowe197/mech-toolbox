@@ -1,6 +1,7 @@
 //! 顶层壳程序 `ToolboxApp`：统一调度四个常驻模块、跨模块参数带入，以及历史记录与退出状态自动持久化。
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, RichText, ScrollArea, Stroke};
 
@@ -24,7 +25,7 @@ pub struct ToolboxApp {
     store_path: PathBuf,
     show_history: bool,
     history_filter: Option<ModuleId>,
-    toast: Option<(String, bool)>,
+    toast: Option<(String, bool, Instant)>,
 }
 
 impl ToolboxApp {
@@ -55,7 +56,7 @@ impl ToolboxApp {
                 app.spline.load_state(session.spline_input);
                 app.din5480.load_state(session.din5480_input);
                 app.span_pin.load_state(session.span_pin_input);
-                app.toast = Some(("已自动恢复上次关闭前的计算参数".into(), false));
+                app.toast = Some(("已自动恢复上次关闭前的计算参数".into(), false, Instant::now()));
             }
         }
 
@@ -117,11 +118,11 @@ impl ToolboxApp {
                     } else {
                         format!("已更新最近记录：{summary}")
                     };
-                    self.toast = Some((msg, false));
+                    self.toast = Some((msg, false, Instant::now()));
                 }
             }
             Err(e) => {
-                self.toast = Some((e, true));
+                self.toast = Some((e, true, Instant::now()));
             }
         }
     }
@@ -151,7 +152,7 @@ impl ToolboxApp {
             }
         }
         self.persist_session_only();
-        self.toast = Some((format!("已载入历史记录到「{}」", self.active.label()), false));
+        self.toast = Some((format!("已载入历史记录到「{}」", self.active.label()), false, Instant::now()));
     }
 
     fn draw_history_window(&mut self, ctx: &egui::Context) {
@@ -291,7 +292,7 @@ impl ToolboxApp {
         if clear_all {
             self.store.entries.clear();
             let _ = self.store.save_to_path(&self.store_path);
-            self.toast = Some(("已清空历史记录".into(), false));
+            self.toast = Some(("已清空历史记录".into(), false, Instant::now()));
         }
         if save_prefs {
             let _ = self.store.save_to_path(&self.store_path);
@@ -361,6 +362,7 @@ impl eframe::App for ToolboxApp {
             });
 
         if self.active != prev_active {
+            self.toast = None;
             self.persist_session_only();
         }
 
@@ -395,16 +397,19 @@ impl eframe::App for ToolboxApp {
                                         res.alpha_n_deg,
                                         res.beta_deg,
                                         res.g1.x,
+                                        res.ha_star,
+                                        res.c_star,
                                         res.g1.b,
                                         acc.g1.ess_um / 1000.0,
                                         acc.g1.esi_um / 1000.0,
                                         Some(res.g1.pin_d),
                                         code_info,
                                         Some(acc.g1.fw_um),
+                                        Some(res.a_prime),
                                         "渐开线圆柱齿轮·小齿轮",
                                     );
                                     self.active = ModuleId::SpanPin;
-                                    self.toast = Some((msg, false));
+                                    self.toast = Some((msg, false, Instant::now()));
                                     self.persist_session_only();
                                 }
                             }
@@ -421,10 +426,19 @@ impl eframe::App for ToolboxApp {
                                             self.gear.acc_input.grade_g1,
                                         ))
                                     };
-                                    let kind = if res.g2.is_internal {
-                                        GearKind::Internal
+                                    let (kind, ess_mm, esi_mm) = if res.g2.is_internal {
+                                        // 内齿轮：齿厚减薄(负值)等效于齿槽宽增大(正值)
+                                        (
+                                            GearKind::Internal,
+                                            -acc.g2.esi_um / 1000.0,
+                                            -acc.g2.ess_um / 1000.0,
+                                        )
                                     } else {
-                                        GearKind::External
+                                        (
+                                            GearKind::External,
+                                            acc.g2.ess_um / 1000.0,
+                                            acc.g2.esi_um / 1000.0,
+                                        )
                                     };
                                     let msg = self.span_pin.apply_external_params(
                                         kind,
@@ -433,16 +447,19 @@ impl eframe::App for ToolboxApp {
                                         res.alpha_n_deg,
                                         res.beta_deg,
                                         res.g2.x,
+                                        res.ha_star,
+                                        res.c_star,
                                         res.g2.b,
-                                        acc.g2.ess_um / 1000.0,
-                                        acc.g2.esi_um / 1000.0,
+                                        ess_mm,
+                                        esi_mm,
                                         Some(res.g2.pin_d),
                                         code_info,
                                         Some(acc.g2.fw_um),
+                                        Some(res.a_prime),
                                         "渐开线圆柱齿轮·大齿轮",
                                     );
                                     self.active = ModuleId::SpanPin;
-                                    self.toast = Some((msg, false));
+                                    self.toast = Some((msg, false, Instant::now()));
                                     self.persist_session_only();
                                 }
                             }
@@ -452,6 +469,13 @@ impl eframe::App for ToolboxApp {
                             ui.separator();
                             if ui.button("→ 带入内花键量棒距").clicked() {
                                 if let Ok(res) = &self.spline.last_result {
+                                    let (ha_s, c_s) = if (res.alpha_deg - 45.0).abs() < 1.0 {
+                                        (0.4, 0.2)
+                                    } else if (res.alpha_deg - 37.5).abs() < 1.0 {
+                                        (0.45, 0.25)
+                                    } else {
+                                        (0.5, if res.root_form == crate::spline::calc::RootForm::Fillet { 0.4 } else { 0.25 })
+                                    };
                                     let msg = self.span_pin.apply_external_params(
                                         GearKind::Internal,
                                         res.m,
@@ -459,16 +483,51 @@ impl eframe::App for ToolboxApp {
                                         res.alpha_deg,
                                         0.0,
                                         res.x,
+                                        ha_s,
+                                        c_s,
                                         self.spline.input.fit_length,
                                         res.e_max - res.e_basic,
                                         res.e_min - res.e_basic,
                                         Some(res.pin_int),
                                         None,
                                         None,
+                                        None,
                                         "渐开线花键·内花键",
                                     );
                                     self.active = ModuleId::SpanPin;
-                                    self.toast = Some((msg, false));
+                                    self.toast = Some((msg, false, Instant::now()));
+                                    self.persist_session_only();
+                                }
+                            }
+                            if ui.button("→ 带入外花键公法线/量棒距").clicked() {
+                                if let Ok(res) = &self.spline.last_result {
+                                    let (ha_s, c_s) = if (res.alpha_deg - 45.0).abs() < 1.0 {
+                                        (0.4, 0.2)
+                                    } else if (res.alpha_deg - 37.5).abs() < 1.0 {
+                                        (0.45, 0.25)
+                                    } else {
+                                        (0.5, if res.root_form == crate::spline::calc::RootForm::Fillet { 0.4 } else { 0.25 })
+                                    };
+                                    let msg = self.span_pin.apply_external_params(
+                                        GearKind::External,
+                                        res.m,
+                                        res.z,
+                                        res.alpha_deg,
+                                        0.0,
+                                        res.x,
+                                        ha_s,
+                                        c_s,
+                                        self.spline.input.fit_length,
+                                        res.s_max - res.e_basic,
+                                        res.s_min - res.e_basic,
+                                        Some(res.pin_ext),
+                                        None,
+                                        None,
+                                        None,
+                                        "渐开线花键·外花键",
+                                    );
+                                    self.active = ModuleId::SpanPin;
+                                    self.toast = Some((msg, false, Instant::now()));
                                     self.persist_session_only();
                                 }
                             }
@@ -490,16 +549,19 @@ impl eframe::App for ToolboxApp {
                                         res.alpha_deg,
                                         res.beta_deg,
                                         res.x,
+                                        res.ha_star,
+                                        res.cn_star,
                                         self.din5480.input.fit_length,
                                         res.s_or_e_max - res.s_or_e_basic,
                                         res.s_or_e_min - res.s_or_e_basic,
                                         Some(res.pin_d),
                                         None,
                                         None,
+                                        None,
                                         &res.designation,
                                     );
                                     self.active = ModuleId::SpanPin;
-                                    self.toast = Some((msg, false));
+                                    self.toast = Some((msg, false, Instant::now()));
                                     self.persist_session_only();
                                 }
                             }
@@ -520,14 +582,19 @@ impl eframe::App for ToolboxApp {
                 });
             });
 
-        // 2. 底部统一状态栏
+        // 2. 底部统一状态栏（toast 显示 5 秒后自动消隐，避免永久遮挡模块状态）
+        if let Some((_, _, ts)) = &self.toast {
+            if ts.elapsed() >= Duration::from_secs(5) {
+                self.toast = None;
+            }
+        }
         egui::TopBottomPanel::bottom("toolbox_status_bar")
             .exact_height(26.0)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(6.0);
-                    let (msg, is_err) = if let Some(t) = &self.toast {
-                        t.clone()
+                    let (msg, is_err) = if let Some((m, err, _)) = &self.toast {
+                        (m.clone(), *err)
                     } else {
                         match self.active {
                             ModuleId::Gear => self.gear.status_text(),
@@ -588,6 +655,8 @@ mod tests {
             res.alpha_n_deg,
             res.beta_deg,
             res.g1.x,
+            res.ha_star,
+            res.c_star,
             res.g1.b,
             acc.g1.ess_um / 1000.0,
             acc.g1.esi_um / 1000.0,
@@ -598,6 +667,7 @@ mod tests {
                 gear.acc_input.grade_g1,
             )),
             Some(acc.g1.fw_um),
+            Some(res.a_prime),
             "渐开线圆柱齿轮·小齿轮",
         );
         assert_eq!(sp.input.dev_mode, DeviationMode::ByCode);
@@ -606,6 +676,116 @@ mod tests {
         assert_eq!(sp.input.tol_grade, 8);
         assert!((sp.input.direct_ess_mm - acc.g1.ess_um / 1000.0).abs() < 1e-6);
         assert!((sp.input.direct_esi_mm - acc.g1.esi_um / 1000.0).abs() < 1e-6);
+        // 带入真实中心距后，SpanPin ByCode 计算出的 Ess/Esi 应与齿轮模块完全一致
+        let sp_res = sp.last_result.as_ref().unwrap();
+        assert!((sp_res.ess_mm - acc.g1.ess_um / 1000.0).abs() < 1e-6);
+        assert!((sp_res.esi_mm - acc.g1.esi_um / 1000.0).abs() < 1e-6);
+
+        // 验证 DIN 5480 N 120×3×38×9H 内花键（含正变位 x=+0.45）带入 SpanPin 后棒间距精确一致
+        let mut din = Din5480App::new();
+        din.input.part_type = DinPartType::Internal;
+        din.input.m = 3.0;
+        din.input.z = 38;
+        din.input.d_ref = 120.0;
+        din.input.tol_grade = 9;
+        din.input.int_zone = crate::din5480::calc::DinIntZone::H;
+        din.input.custom_pin_d = Some(5.25);
+        din.load_state(din.input.clone());
+        let dr = din.last_result.as_ref().unwrap();
+        sp.apply_external_params(
+            GearKind::Internal,
+            dr.m,
+            dr.z,
+            dr.alpha_deg,
+            dr.beta_deg,
+            dr.x,
+            dr.ha_star,
+            dr.cn_star,
+            din.input.fit_length,
+            dr.s_or_e_max - dr.s_or_e_basic,
+            dr.s_or_e_min - dr.s_or_e_basic,
+            Some(dr.pin_d),
+            None,
+            None,
+            None,
+            &dr.designation,
+        );
+        let sp_din = sp.last_result.as_ref().unwrap();
+        assert!((sp_din.m_min - dr.m_min).abs() < 1e-4, "m_min {} vs {}", sp_din.m_min, dr.m_min);
+        assert!((sp_din.m_max - dr.m_max).abs() < 1e-4, "m_max {} vs {}", sp_din.m_max, dr.m_max);
+
+        // 验证齿轮 2022 版报告包含新增分项且不含硬编码 88 标题
+        let txt = crate::gear::report::generate_text_report(&gear.input, res, acc);
+        assert!(txt.contains("GB/T 10095.1—2022"));
+        assert!(txt.contains("ffαT"));
+        assert!(txt.contains("fuT"));
+        assert!(txt.contains("εγ"));
+
+        // 验证带变位内齿轮在 Gear 与 SpanPin 中的理论棒间距 M_basic 完全一致
+        let mut int_gear = GearApp::new();
+        int_gear.input.mesh_type = crate::gear::calc::MeshType::Internal;
+        int_gear.input.mn = 2.5;
+        int_gear.input.z1 = 18;
+        int_gear.input.z2 = 60;
+        int_gear.input.x1 = 0.2;
+        int_gear.input.x2 = 0.6;
+        int_gear.load_state(int_gear.input.clone(), int_gear.acc_input.clone());
+        let ig = int_gear.last_result.as_ref().unwrap();
+        let ia = int_gear.last_acc.as_ref().unwrap();
+        sp.apply_external_params(
+            GearKind::Internal,
+            ig.mn,
+            ig.g2.z,
+            ig.alpha_n_deg,
+            ig.beta_deg,
+            ig.g2.x,
+            ig.ha_star,
+            ig.c_star,
+            ig.g2.b,
+            -ia.g2.esi_um / 1000.0,
+            -ia.g2.ess_um / 1000.0,
+            Some(ig.g2.pin_d),
+            None,
+            Some(ia.g2.fw_um),
+            Some(ig.a_prime),
+            "内齿轮测试",
+        );
+        let sp_ig = sp.last_result.as_ref().unwrap();
+        assert!(
+            (sp_ig.m_basic - ig.g2.over_pins_m).abs() < 1e-6,
+            "internal gear M mismatch: span_pin={} vs gear={}",
+            sp_ig.m_basic,
+            ig.g2.over_pins_m
+        );
+
+        // 验证带附加齿隙 backlash_factor 的外花键带入 SpanPin 后 Me_min/Me_max/Wk 完全一致
+        let mut spl = SplineApp::new();
+        spl.input.backlash_factor = 0.04;
+        spl.load_state(spl.input.clone());
+        let sr = spl.last_result.as_ref().unwrap();
+        sp.apply_external_params(
+            GearKind::External,
+            sr.m,
+            sr.z,
+            sr.alpha_deg,
+            0.0,
+            sr.x,
+            0.5,
+            0.25,
+            spl.input.fit_length,
+            sr.s_max - sr.e_basic,
+            sr.s_min - sr.e_basic,
+            Some(sr.pin_ext),
+            None,
+            None,
+            None,
+            "外花键测试",
+        );
+        let sp_sr = sp.last_result.as_ref().unwrap();
+        assert!((sp_sr.m_min - sr.me_min).abs() < 1e-6);
+        assert!((sp_sr.m_max - sr.me_max).abs() < 1e-6);
+        assert!((sp_sr.wk_min - sr.wk_min).abs() < 1e-6);
+        assert!((sp_sr.wk_max - sr.wk_max).abs() < 1e-6);
     }
 
     #[test]

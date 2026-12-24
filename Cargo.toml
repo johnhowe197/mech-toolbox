@@ -3,6 +3,7 @@ name = "mech-toolbox"
 version = "0.1.0"
 edition = "2021"
 authors = ["WJH"]
+license = "MIT"
 description = "机械传动件计算工具箱：渐开线圆柱齿轮 / 渐开线花键 / 公法线与量棒距偏差 (Rust 单文件原生版)"
 
 [dependencies]

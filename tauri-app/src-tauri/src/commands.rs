@@ -27,12 +27,15 @@ use crate::spline::gb3478_2008::{
     TABLE22_FBETA_UM, TABLE23_ESV_UM, TABLE24_RADIAL_DEV_UM, TABLE25_IT_UM, TABLE_B1_FR_UM,
 };
 use crate::spline::report as spline_report;
+use crate::updater::{self, UpdateCheckResponse, UpdateState, CURRENT_VERSION};
 
 #[derive(Serialize)]
 pub struct InitialStateResponse {
     pub defaults: SessionState,
     pub store: StoreData,
     pub store_path: String,
+    pub app_version: String,
+    pub update_auto_check: bool,
 }
 
 #[derive(Serialize)]
@@ -152,10 +155,13 @@ pub struct StdTablesPayload {
 pub fn get_initial_state() -> InitialStateResponse {
     let path = StoreData::storage_path();
     let store = StoreData::load_from_path(&path);
+    let upd_state = UpdateState::load();
     InitialStateResponse {
         defaults: SessionState::default(),
         store,
         store_path: path.display().to_string(),
+        app_version: CURRENT_VERSION.to_string(),
+        update_auto_check: upd_state.auto_check,
     }
 }
 
@@ -398,4 +404,35 @@ pub fn save_history_entry(summary: String, payload: HistoryPayload) -> Result<St
 pub fn update_history_store(store: StoreData) -> Result<(), String> {
     let path = StoreData::storage_path();
     store.save_to_path(&path)
+}
+
+#[tauri::command]
+pub async fn check_for_update() -> Result<UpdateCheckResponse, String> {
+    tauri::async_runtime::spawn_blocking(updater::check_for_update_blocking)
+        .await
+        .map_err(|e| format!("检查更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+pub fn set_update_preferences(
+    auto_check: Option<bool>,
+    skipped_version: Option<String>,
+    clear_skipped: Option<bool>,
+) -> Result<UpdateState, String> {
+    let mut st = UpdateState::load();
+    if let Some(v) = auto_check {
+        st.auto_check = v;
+    }
+    if clear_skipped == Some(true) {
+        st.skipped_version = None;
+    } else if let Some(skip) = skipped_version {
+        st.skipped_version = Some(skip);
+    }
+    st.save()?;
+    Ok(st)
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_https_url(&url)
 }

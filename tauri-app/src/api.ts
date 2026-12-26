@@ -14,6 +14,8 @@ import type {
   SplineInput,
   StdTablesPayload,
   StoreData,
+  UpdateCheckResponse,
+  UpdateState,
 } from "./types";
 
 export const api = {
@@ -35,4 +37,16 @@ export const api = {
     invoke<StoreData>("save_history_entry", { summary, payload }),
   updateHistoryStore: (store: StoreData) =>
     invoke<void>("update_history_store", { store }),
+  checkForUpdate: () => invoke<UpdateCheckResponse>("check_for_update"),
+  setUpdatePreferences: (opts: {
+    autoCheck?: boolean;
+    skippedVersion?: string;
+    clearSkipped?: boolean;
+  }) =>
+    invoke<UpdateState>("set_update_preferences", {
+      autoCheck: opts.autoCheck ?? null,
+      skippedVersion: opts.skippedVersion ?? null,
+      clearSkipped: opts.clearSkipped ?? null,
+    }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 };

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpen, History, Moon, Save, Sun } from "lucide-react";
+import { ArrowUpCircle, BookOpen, History, Moon, Save, Sun } from "lucide-react";
 import { api } from "./api";
 import type {
   AccuracyInput,
@@ -16,6 +16,7 @@ import type {
   SplineCalcResponse,
   SplineInput,
   StoreData,
+  UpdateCheckResponse,
 } from "./types";
 import {
   BrandWorkbenchIcon,
@@ -30,6 +31,7 @@ import { Din5480View } from "./modules/Din5480View";
 import { SpanPinView } from "./modules/SpanPinView";
 import { StdTablesModal } from "./components/StdTablesModal";
 import { HistoryDrawer } from "./components/HistoryDrawer";
+import { UpdateModal } from "./components/UpdateModal";
 
 const NAV_ITEMS: { id: ModuleId; label: string; std: string; icon: React.FC<{ className?: string }> }[] = [
   { id: "Gear", label: "圆柱齿轮", std: "GB 10095", icon: GearPairIcon },
@@ -60,6 +62,12 @@ export default function App() {
 
   const [store, setStore] = useState<StoreData>({ auto_restore: true, last_session: null, entries: [] });
   const [storePath, setStorePath] = useState("");
+  const [appVersion, setAppVersion] = useState("2.1.0");
+  const [updateAutoCheck, setUpdateAutoCheck] = useState(true);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [updateCheckErr, setUpdateCheckErr] = useState<string | null>(null);
   const [stdModalOpen, setStdModalOpen] = useState(false);
   const [stdModalPart2, setStdModalPart2] = useState(false);
   const [histOpen, setHistOpen] = useState(false);
@@ -85,9 +93,42 @@ export default function App() {
       setSpInput(sess.span_pin_input);
       setStore(init.store);
       setStorePath(init.store_path);
+      setAppVersion(init.app_version);
+      setUpdateAutoCheck(init.update_auto_check);
       setReady(true);
     });
   }, []);
+
+  const runUpdateCheck = async (silent: boolean) => {
+    if (updateChecking) return;
+    setUpdateChecking(true);
+    setUpdateCheckErr(null);
+    try {
+      const res = await api.checkForUpdate();
+      setUpdateInfo(res);
+      setUpdateAutoCheck(res.auto_check);
+      if (res.has_update && (!res.is_skipped || res.mandatory)) {
+        if (silent) {
+          setUpdateModalOpen(true);
+        }
+      }
+    } catch (e) {
+      if (!silent) {
+        setUpdateCheckErr(String(e));
+      }
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  // 启动后延迟 3 秒后台静默检查更新（离线不打扰）
+  useEffect(() => {
+    if (!ready || !updateAutoCheck) return;
+    const timer = window.setTimeout(() => {
+      runUpdateCheck(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
 
   // 同步深浅色类名到 html
   useEffect(() => {
@@ -401,6 +442,32 @@ export default function App() {
           </button>
           <button
             type="button"
+            onClick={() => {
+              setUpdateModalOpen(true);
+              if (!updateInfo && !updateChecking) {
+                runUpdateCheck(false);
+              }
+            }}
+            className={`relative inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12px] font-mono font-medium border cursor-pointer transition-colors ${
+              updateInfo?.has_update && !updateInfo.is_skipped
+                ? "bg-blue-600 text-white border-blue-600 hover:bg-blue-700"
+                : "bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] border-[var(--border-hairline)]"
+            }`}
+            title={
+              updateInfo?.has_update
+                ? `发现新版本 v${updateInfo.latest_version}，点击查看更新`
+                : `当前版本 v${appVersion}，点击检查更新`
+            }
+          >
+            <ArrowUpCircle className="w-3.5 h-3.5" />
+            <span>
+              {updateInfo?.has_update && !updateInfo.is_skipped
+                ? `v${updateInfo.latest_version}`
+                : `v${appVersion}`}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setDark((d) => !d)}
             className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] border border-[var(--border-hairline)] cursor-pointer transition-colors"
             title={dark ? "切换到浅色模式" : "切换到深色模式"}
@@ -532,6 +599,30 @@ export default function App() {
           dinModBandIdx: dinCalc?.mod_band_idx ?? 1,
           dinTgRowIdx: dinCalc?.tg_row_idx ?? 14,
         }}
+      />
+
+      {/* 在线更新弹窗 */}
+      <UpdateModal
+        open={updateModalOpen}
+        appVersion={appVersion}
+        autoCheck={updateAutoCheck}
+        info={updateInfo}
+        checking={updateChecking}
+        checkError={updateCheckErr}
+        onClose={() => setUpdateModalOpen(false)}
+        onRecheck={() => runUpdateCheck(false)}
+        onToggleAutoCheck={(next) => {
+          setUpdateAutoCheck(next);
+          api.setUpdatePreferences({ autoCheck: next }).catch(() => {});
+        }}
+        onSkipVersion={(ver) => {
+          api.setUpdatePreferences({ skippedVersion: ver }).then(() => {
+            setUpdateInfo((prev) => (prev ? { ...prev, is_skipped: true } : prev));
+            setUpdateModalOpen(false);
+            showToast(`已跳过 v${ver} 提醒`);
+          }).catch(() => {});
+        }}
+        onToast={showToast}
       />
 
       {/* 历史记录侧边抽屉 */}

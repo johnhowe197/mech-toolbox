@@ -7,6 +7,7 @@ mod history;
 mod span_pin;
 mod spline;
 mod ui_common;
+mod updater;
 
 fn main() {
     tauri::Builder::default()
@@ -21,6 +22,9 @@ fn main() {
             commands::save_report_file,
             commands::save_history_entry,
             commands::update_history_store,
+            commands::check_for_update,
+            commands::set_update_preferences,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("启动机械传动件计算工具箱失败");

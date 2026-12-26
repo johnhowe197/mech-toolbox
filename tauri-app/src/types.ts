@@ -602,6 +602,29 @@ export interface InitialStateResponse {
   defaults: SessionState;
   store: StoreData;
   store_path: string;
+  app_version: string;
+  update_auto_check: boolean;
+}
+
+export interface UpdateState {
+  auto_check: boolean;
+  skipped_version: string | null;
+  last_checked_at: string | null;
+}
+
+export interface UpdateCheckResponse {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  mandatory: boolean;
+  is_skipped: boolean;
+  pub_date: string;
+  notes: string;
+  release_page: string;
+  download_url: string;
+  asset_filename: string;
+  asset_size: number;
+  auto_check: boolean;
 }
 
 export interface DinPart2RowDto {

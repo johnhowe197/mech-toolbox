@@ -119,7 +119,7 @@ impl Default for StoreData {
 }
 
 impl StoreData {
-    /// 获取持久化路径（优先单文件引导器传入的目录或 exe 同目录，绿色便携）
+    /// 获取持久化路径（Windows 优先同目录便携，macOS/Linux 优先用户应用数据目录）
     pub fn storage_path() -> PathBuf {
         if let Ok(dir) = std::env::var("MECH_TOOLBOX_DATA_DIR") {
             let p = PathBuf::from(dir);
@@ -133,6 +133,18 @@ impl StoreData {
                 return candidate;
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                let dir = PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("mech-toolbox");
+                let _ = std::fs::create_dir_all(&dir);
+                return dir.join(FILE_NAME);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let candidate = dir.join(FILE_NAME);
@@ -149,6 +161,11 @@ impl StoreData {
         }
         if let Ok(appdata) = std::env::var("APPDATA") {
             let dir = PathBuf::from(appdata).join("mech-toolbox");
+            let _ = std::fs::create_dir_all(&dir);
+            return dir.join(FILE_NAME);
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let dir = PathBuf::from(home).join(".local").join("share").join("mech-toolbox");
             let _ = std::fs::create_dir_all(&dir);
             return dir.join(FILE_NAME);
         }

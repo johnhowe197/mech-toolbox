@@ -1,0 +1,70 @@
+name: Build macOS Universal Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Target GitHub Release tag (e.g. v2.0.0)"
+        required: true
+        default: "v2.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tauri-app/package-lock.json
+
+      - name: Setup Rust (Universal macOS targets)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install frontend dependencies & build
+        working-directory: tauri-app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust core unit tests on macOS
+        working-directory: tauri-app/src-tauri
+        run: cargo test
+
+      - name: Build macOS Universal DMG (Apple Silicon + Intel)
+        working-directory: tauri-app
+        run: |
+          npx tauri build \
+            --target universal-apple-darwin \
+            --bundles dmg \
+            --config '{"productName":"MechToolbox","bundle":{"active":true,"targets":["dmg"]}}'
+
+      - name: Upload DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          DMG_SRC=$(find tauri-app/src-tauri/target/universal-apple-darwin/release/bundle/dmg -name "*.dmg" | head -n 1)
+          if [ -z "$DMG_SRC" ]; then
+            echo "No DMG file produced!" >&2
+            exit 1
+          fi
+          OUT_NAME="mech-toolbox-${TAG}-macos-universal.dmg"
+          cp "$DMG_SRC" "$OUT_NAME"
+          shasum -a 256 "$OUT_NAME" > "${OUT_NAME}.sha256"
+          gh release upload "$TAG" \
+            "${OUT_NAME}#${OUT_NAME} (macOS 通用安装包 · 支持 M1-M4 与 Intel)" \
+            "${OUT_NAME}.sha256" \
+            --clobber

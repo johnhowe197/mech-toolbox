@@ -84,7 +84,7 @@ impl Default for AccuracyInput {
     }
 }
 
-/// 齿厚偏差代号（简化工程常用档位）
+/// GB 10095-88 表 11 齿厚极限偏差代号（14 种：C~S，按第 II 公差组 fpt 的整数倍查算）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToothThicknessCode {
     C,
@@ -95,6 +95,12 @@ pub enum ToothThicknessCode {
     H,
     J,
     K,
+    L,
+    M,
+    N,
+    P,
+    R,
+    S,
 }
 
 impl ToothThicknessCode {
@@ -107,18 +113,30 @@ impl ToothThicknessCode {
         ToothThicknessCode::H,
         ToothThicknessCode::J,
         ToothThicknessCode::K,
+        ToothThicknessCode::L,
+        ToothThicknessCode::M,
+        ToothThicknessCode::N,
+        ToothThicknessCode::P,
+        ToothThicknessCode::R,
+        ToothThicknessCode::S,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            ToothThicknessCode::C => "C (大侧隙)",
-            ToothThicknessCode::D => "D (较大侧隙)",
-            ToothThicknessCode::E => "E (一般侧隙)",
-            ToothThicknessCode::F => "F (常用标准)",
-            ToothThicknessCode::G => "G (较小侧隙)",
-            ToothThicknessCode::H => "H (零上偏差)",
-            ToothThicknessCode::J => "J (微过盈/过渡)",
-            ToothThicknessCode::K => "K (过盈/无隙)",
+            ToothThicknessCode::C => "C (+1·fpt)",
+            ToothThicknessCode::D => "D (0)",
+            ToothThicknessCode::E => "E (-2·fpt)",
+            ToothThicknessCode::F => "F (-4·fpt)",
+            ToothThicknessCode::G => "G (-6·fpt)",
+            ToothThicknessCode::H => "H (-8·fpt)",
+            ToothThicknessCode::J => "J (-10·fpt)",
+            ToothThicknessCode::K => "K (-12·fpt)",
+            ToothThicknessCode::L => "L (-16·fpt)",
+            ToothThicknessCode::M => "M (-20·fpt)",
+            ToothThicknessCode::N => "N (-25·fpt)",
+            ToothThicknessCode::P => "P (-32·fpt)",
+            ToothThicknessCode::R => "R (-40·fpt)",
+            ToothThicknessCode::S => "S (-50·fpt)",
         }
     }
 
@@ -132,20 +150,32 @@ impl ToothThicknessCode {
             ToothThicknessCode::H => "H",
             ToothThicknessCode::J => "J",
             ToothThicknessCode::K => "K",
+            ToothThicknessCode::L => "L",
+            ToothThicknessCode::M => "M",
+            ToothThicknessCode::N => "N",
+            ToothThicknessCode::P => "P",
+            ToothThicknessCode::R => "R",
+            ToothThicknessCode::S => "S",
         }
     }
 
-    /// 相对于标准齿厚上偏差的基础倍数系数（遵循 GB 10095-88：H 为零上偏差 Ess=0，C~G 为负，J/K 为正过渡）
-    fn ess_multiplier(self) -> f64 {
+    /// GB 10095-88 表 11：各代号对应的 fpt 倍数（C=+1·fpt，D=0，E~S 为负值）
+    pub fn fpt_multiplier(self) -> f64 {
         match self {
-            ToothThicknessCode::C => 2.2,
-            ToothThicknessCode::D => 1.65,
-            ToothThicknessCode::E => 1.25,
-            ToothThicknessCode::F => 1.0,
-            ToothThicknessCode::G => 0.55,
-            ToothThicknessCode::H => 0.0,
-            ToothThicknessCode::J => -0.15,
-            ToothThicknessCode::K => -0.35,
+            ToothThicknessCode::C => 1.0,
+            ToothThicknessCode::D => 0.0,
+            ToothThicknessCode::E => -2.0,
+            ToothThicknessCode::F => -4.0,
+            ToothThicknessCode::G => -6.0,
+            ToothThicknessCode::H => -8.0,
+            ToothThicknessCode::J => -10.0,
+            ToothThicknessCode::K => -12.0,
+            ToothThicknessCode::L => -16.0,
+            ToothThicknessCode::M => -20.0,
+            ToothThicknessCode::N => -25.0,
+            ToothThicknessCode::P => -32.0,
+            ToothThicknessCode::R => -40.0,
+            ToothThicknessCode::S => -50.0,
         }
     }
 }
@@ -208,7 +238,7 @@ pub struct AccuracyResult {
 // ============================================================================
 
 /// 齿距累积公差 Fp（按分度圆直径 d 分档，取自 datacl.xdb R0..R14）
-const TABLE_FP_CUM: &[(f64, [f64; 12])] = &[
+pub const TABLE_FP_CUM: &[(f64, [f64; 12])] = &[
     (12.0,    [1.1, 1.8, 2.8, 4.5, 7.0, 11.0, 16.0, 22.0, 32.0, 45.0, 63.0, 90.0]),
     (25.0,    [1.6, 2.5, 4.0, 6.0, 10.0, 16.0, 22.0, 32.0, 45.0, 63.0, 90.0, 125.0]),
     (50.0,    [2.0, 3.2, 5.0, 8.0, 12.0, 20.0, 28.0, 40.0, 56.0, 80.0, 112.0, 160.0]),
@@ -227,7 +257,7 @@ const TABLE_FP_CUM: &[(f64, [f64; 12])] = &[
 ];
 
 /// 齿向公差 Fβ（按齿宽 b 分档，取自 datacl.xdb R149..R154）
-const TABLE_F_BETA: &[(f64, [f64; 12])] = &[
+pub const TABLE_F_BETA: &[(f64, [f64; 12])] = &[
     (25.0,  [2.8, 3.6, 4.5, 5.5, 7.0, 9.0, 11.0, 18.0, 28.0, 45.0, 71.0, 112.0]),
     (50.0,  [4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 25.0, 40.0, 63.0, 100.0, 160.0]),
     (100.0, [5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 32.0, 50.0, 80.0, 125.0, 200.0]),
@@ -238,7 +268,7 @@ const TABLE_F_BETA: &[(f64, [f64; 12])] = &[
 
 /// 中心距极限偏差 ±fa（按实际中心距 a' 分档，取自 datacl.xdb R169..R187）
 /// 6 档对应 GB 10095-88 中心距公差等级 4,5,6,7,8,9（10~12 级按倍率外推）
-const TABLE_FA_CENTER: &[(f64, [f64; 6])] = &[
+pub const TABLE_FA_CENTER: &[(f64, [f64; 6])] = &[
     (25.0,   [2.0, 4.5, 7.5, 11.0, 18.0, 45.0]),
     (50.0,   [2.5, 5.5, 9.0, 13.5, 21.5, 55.0]),
     (80.0,   [3.0, 6.5, 10.5, 16.5, 26.0, 65.0]),
@@ -260,61 +290,60 @@ const TABLE_FA_CENTER: &[(f64, [f64; 6])] = &[
     (4000.0, [34.5, 67.5, 105.0, 165.0, 270.0, 675.0]), // 修正原 datacl.xdb 笔误 676 -> 675
 ];
 
-/// 按模数段(6段)×直径段(6段) 的 32 格索引：
-/// 模数段：0:[<=2], 1:(2~3.5], 2:(3.5~6.3], 3:(6.3~10], 4:(10~16], 5:(16~25]
-/// 直径段：0:[<=50], 1:(50~125], 2:(125~280], 3:(280~560], 4:(560~1000], 5:(1000~1600]
-fn md_row_index(mn: f64, d: f64) -> usize {
-    let m_band = if mn <= 2.0 {
+/// 按 GB 10095-88 表 2 / 表 4 / 表 5 / 表 6 的 32 行索引（外层分度圆直径 d × 内层法向模数 mn）：
+/// - 直径段：0:[<=125](3行), 1:(125~400](5行), 2:(400~800](6行), 3:(800~1600](6行), 4:(1600~2500](6行), 5:(2500~4000](6行)
+/// - 模数段：0:[<=3.5], 1:(3.5~6.3], 2:(6.3~10], 3:(10~16], 4:(16~25], 5:(25~40]
+pub fn md_row_index(mn: f64, d: f64) -> usize {
+    let d_band = if d <= 125.0 {
         0
-    } else if mn <= 3.5 {
+    } else if d <= 400.0 {
         1
+    } else if d <= 800.0 {
+        2
+    } else if d <= 1600.0 {
+        3
+    } else if d <= 2500.0 {
+        4
+    } else {
+        5
+    };
+    let m_band = if mn <= 3.5 {
+        0
     } else if mn <= 6.3 {
-        2
-    } else if mn <= 10.0 {
-        3
-    } else if mn <= 16.0 {
-        4
-    } else {
-        5
-    };
-    let d_band = if d <= 50.0 {
-        0
-    } else if d <= 125.0 {
         1
-    } else if d <= 280.0 {
+    } else if mn <= 10.0 {
         2
-    } else if d <= 560.0 {
+    } else if mn <= 16.0 {
         3
-    } else if d <= 1000.0 {
+    } else if mn <= 25.0 {
         4
     } else {
         5
     };
-    match m_band {
-        0 => d_band.min(2),          // 0..=2 (3 rows)
-        1 => 3 + d_band.min(4),      // 3..=7 (5 rows)
-        2 => 8 + d_band,             // 8..=13 (6 rows)
-        3 => 14 + d_band,            // 14..=19 (6 rows)
-        4 => 20 + d_band,            // 20..=25 (6 rows)
-        _ => 26 + d_band,            // 26..=31 (6 rows)
+    match d_band {
+        0 => m_band.min(2),          // 0..=2 (3 rows: m<=3.5, 3.5~6.3, 6.3~10)
+        1 => 3 + m_band.min(4),      // 3..=7 (5 rows: m<=3.5 .. 16~25)
+        2 => 8 + m_band,             // 8..=13 (6 rows)
+        3 => 14 + m_band,            // 14..=19 (6 rows)
+        4 => 20 + m_band,            // 20..=25 (6 rows)
+        _ => 26 + m_band,            // 26..=31 (6 rows)
     }
 }
 
-/// 齿圈径向跳动公差 Fr（按分度圆直径 d 6 档，取自 datacl.xdb R016..R021）
-/// 注：datacl.xdb 无表头，按 GB 10095-88 维度与 8 级序列 [40,50,63,80,100,125] 反推；
+/// 公法线长度变动公差 Fw（GB 10095-88 表 C1，按分度圆直径 d 6 档，取自 datacl.xdb R016..R021）
 /// 已修正 2 处原文件笔误：R017 col2 `4.9 -> 4.0`、R021 col11 `255 -> 355`。
-const TABLE_FR_88: &[(f64, [f64; 12])] = &[
-    (50.0,   [2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 28.0, 40.0, 56.0, 80.0, 112.0, 160.0]),
-    (125.0,  [2.5, 4.0, 6.5, 10.0, 16.0, 25.0, 36.0, 50.0, 71.0, 100.0, 140.0, 200.0]),
-    (280.0,  [3.0, 5.0, 8.0, 12.0, 20.0, 32.0, 45.0, 63.0, 90.0, 125.0, 180.0, 250.0]),
-    (560.0,  [4.0, 6.5, 10.0, 16.0, 25.0, 40.0, 56.0, 80.0, 112.0, 160.0, 224.0, 315.0]),
-    (1000.0, [4.5, 7.0, 11.0, 18.0, 28.0, 45.0, 71.0, 100.0, 140.0, 200.0, 280.0, 400.0]),
-    (1600.0, [6.5, 10.0, 16.0, 25.0, 40.0, 63.0, 90.0, 125.0, 180.0, 250.0, 355.0, 500.0]),
+pub const TABLE_FW_88: &[(f64, [f64; 12])] = &[
+    (125.0,  [2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 28.0, 40.0, 56.0, 80.0, 112.0, 160.0]),
+    (400.0,  [2.5, 4.0, 6.5, 10.0, 16.0, 25.0, 36.0, 50.0, 71.0, 100.0, 140.0, 200.0]),
+    (800.0,  [3.0, 5.0, 8.0, 12.0, 20.0, 32.0, 45.0, 63.0, 90.0, 125.0, 180.0, 250.0]),
+    (1600.0, [4.0, 6.5, 10.0, 16.0, 25.0, 40.0, 56.0, 80.0, 112.0, 160.0, 224.0, 315.0]),
+    (2500.0, [4.5, 7.0, 11.0, 18.0, 28.0, 45.0, 71.0, 100.0, 140.0, 200.0, 280.0, 400.0]),
+    (4000.0, [6.5, 10.0, 16.0, 25.0, 40.0, 63.0, 90.0, 125.0, 180.0, 250.0, 355.0, 500.0]),
 ];
 
-/// 切向综合总公差 Fi'（32 行 m×d 分档，取自 datacl.xdb R022..R053）
-/// 注：已修正 2 处原文件笔误：R027 col8 `86 -> 80`、R047 col8 `190 -> 180`。
-const TABLE_FI_PRIME_88: &[[f64; 12]; 32] = &[
+/// 齿圈径向跳动公差 Fr（GB 10095-88 表 2，32 行 d×m 分档，取自 datacl.xdb R022..R053）
+/// 已修正 2 处原文件笔误：R027 col8 `86 -> 80`、R047 col8 `190 -> 180`。
+pub const TABLE_FR_88: &[[f64; 12]; 32] = &[
     [2.5, 4.0, 6.0, 10.0, 16.0, 25.0, 36.0, 45.0, 71.0, 100.0, 125.0, 160.0],
     [2.8, 4.5, 7.0, 11.0, 18.0, 28.0, 40.0, 50.0, 80.0, 125.0, 160.0, 200.0],
     [3.2, 5.0, 8.0, 13.0, 20.0, 32.0, 45.0, 56.0, 90.0, 140.0, 180.0, 224.0],
@@ -350,7 +379,7 @@ const TABLE_FI_PRIME_88: &[[f64; 12]; 32] = &[
 ];
 
 /// 齿形公差 ff（32 行 x 12 级，来自 datacl.xdb R54..R85，已修正 R75 笔误 1105 -> 11.5）
-const TABLE_FF: &[[f64; 12]; 32] = &[
+pub const TABLE_FF: &[[f64; 12]; 32] = &[
     [2.1, 2.6, 3.6, 4.8, 6.0, 8.0, 11.0, 14.0, 22.0, 36.0, 56.0, 90.0],
     [2.4, 3.0, 4.0, 5.3, 7.0, 10.0, 14.0, 20.0, 32.0, 50.0, 80.0, 125.0],
     [2.5, 3.4, 4.5, 6.0, 8.0, 12.0, 17.0, 22.0, 36.0, 56.0, 90.0, 140.0],
@@ -386,7 +415,7 @@ const TABLE_FF: &[[f64; 12]; 32] = &[
 ];
 
 /// 齿距极限偏差 ±fpt（32 行 x 12 级，来自 datacl.xdb R85..R116）
-const TABLE_FPT: &[[f64; 12]; 32] = &[
+pub const TABLE_FPT: &[[f64; 12]; 32] = &[
     [1.0, 1.6, 2.5, 4.0, 6.0, 10.0, 14.0, 20.0, 28.0, 40.0, 56.0, 80.0],
     [1.2, 2.0, 3.2, 5.0, 8.0, 13.0, 18.0, 25.0, 36.0, 50.0, 71.0, 100.0],
     [1.4, 2.2, 3.6, 5.5, 9.0, 14.0, 20.0, 28.0, 40.0, 56.0, 80.0, 112.0],
@@ -422,7 +451,7 @@ const TABLE_FPT: &[[f64; 12]; 32] = &[
 ];
 
 /// 基节极限偏差 ±fpb（32 行 x 12 级，来自 datacl.xdb R117..R148）
-const TABLE_FPB: &[[f64; 12]; 32] = &[
+pub const TABLE_FPB: &[[f64; 12]; 32] = &[
     [1.0, 1.4, 2.4, 3.6, 5.0, 9.0, 13.0, 18.0, 25.0, 36.0, 50.0, 71.0],
     [1.2, 1.8, 3.0, 4.5, 7.0, 11.0, 16.0, 22.0, 32.0, 45.0, 63.0, 90.0],
     [1.4, 2.0, 3.2, 5.0, 8.0, 13.0, 18.0, 25.0, 36.0, 50.0, 71.0, 100.0],
@@ -489,9 +518,15 @@ fn round_um(v: f64) -> f64 {
     v.round()
 }
 
-/// 齿厚下偏差/公差代号（GB 10095-88 表 16 常用字母，决定 Ts = Ess - Esi）
+/// GB 10095-88 表 11 齿厚下偏差代号（与上偏差同查 14 种代号 C~S，向下兼容旧历史 JSON 的 T/U）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToothToleranceCode {
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
     J,
     K,
     L,
@@ -499,9 +534,8 @@ pub enum ToothToleranceCode {
     N,
     P,
     R,
+    #[serde(alias = "T", alias = "U")]
     S,
-    T,
-    U,
 }
 
 impl Default for ToothToleranceCode {
@@ -512,6 +546,12 @@ impl Default for ToothToleranceCode {
 
 impl ToothToleranceCode {
     pub const ALL: &'static [ToothToleranceCode] = &[
+        ToothToleranceCode::C,
+        ToothToleranceCode::D,
+        ToothToleranceCode::E,
+        ToothToleranceCode::F,
+        ToothToleranceCode::G,
+        ToothToleranceCode::H,
         ToothToleranceCode::J,
         ToothToleranceCode::K,
         ToothToleranceCode::L,
@@ -520,27 +560,35 @@ impl ToothToleranceCode {
         ToothToleranceCode::P,
         ToothToleranceCode::R,
         ToothToleranceCode::S,
-        ToothToleranceCode::T,
-        ToothToleranceCode::U,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            ToothToleranceCode::J => "J (极严公差)",
-            ToothToleranceCode::K => "K (较严公差)",
-            ToothToleranceCode::L => "L (常用公差)",
-            ToothToleranceCode::M => "M (中等偏宽)",
-            ToothToleranceCode::N => "N (较宽公差)",
-            ToothToleranceCode::P => "P (宽公差)",
-            ToothToleranceCode::R => "R (很宽)",
-            ToothToleranceCode::S => "S (粗级)",
-            ToothToleranceCode::T => "T (更粗)",
-            ToothToleranceCode::U => "U (最宽)",
+            ToothToleranceCode::C => "C (+1·fpt)",
+            ToothToleranceCode::D => "D (0)",
+            ToothToleranceCode::E => "E (-2·fpt)",
+            ToothToleranceCode::F => "F (-4·fpt)",
+            ToothToleranceCode::G => "G (-6·fpt)",
+            ToothToleranceCode::H => "H (-8·fpt)",
+            ToothToleranceCode::J => "J (-10·fpt)",
+            ToothToleranceCode::K => "K (-12·fpt)",
+            ToothToleranceCode::L => "L (-16·fpt)",
+            ToothToleranceCode::M => "M (-20·fpt)",
+            ToothToleranceCode::N => "N (-25·fpt)",
+            ToothToleranceCode::P => "P (-32·fpt)",
+            ToothToleranceCode::R => "R (-40·fpt)",
+            ToothToleranceCode::S => "S (-50·fpt)",
         }
     }
 
     pub fn short(self) -> &'static str {
         match self {
+            ToothToleranceCode::C => "C",
+            ToothToleranceCode::D => "D",
+            ToothToleranceCode::E => "E",
+            ToothToleranceCode::F => "F",
+            ToothToleranceCode::G => "G",
+            ToothToleranceCode::H => "H",
             ToothToleranceCode::J => "J",
             ToothToleranceCode::K => "K",
             ToothToleranceCode::L => "L",
@@ -549,46 +597,42 @@ impl ToothToleranceCode {
             ToothToleranceCode::P => "P",
             ToothToleranceCode::R => "R",
             ToothToleranceCode::S => "S",
-            ToothToleranceCode::T => "T",
-            ToothToleranceCode::U => "U",
         }
     }
 
-    /// 相对基准公差代号 L 的公比系数（按 GB 10095-88 优先数系 ≈ √2 递进）
-    pub fn ts_multiplier(self) -> f64 {
+    /// GB 10095-88 表 11：各代号对应的 fpt 倍数（与上偏差同表查算）
+    pub fn fpt_multiplier(self) -> f64 {
         match self {
-            ToothToleranceCode::J => 0.50,
-            ToothToleranceCode::K => 0.71,
-            ToothToleranceCode::L => 1.00,
-            ToothToleranceCode::M => 1.40,
-            ToothToleranceCode::N => 2.00,
-            ToothToleranceCode::P => 2.80,
-            ToothToleranceCode::R => 4.00,
-            ToothToleranceCode::S => 5.60,
-            ToothToleranceCode::T => 8.00,
-            ToothToleranceCode::U => 11.20,
+            ToothToleranceCode::C => 1.0,
+            ToothToleranceCode::D => 0.0,
+            ToothToleranceCode::E => -2.0,
+            ToothToleranceCode::F => -4.0,
+            ToothToleranceCode::G => -6.0,
+            ToothToleranceCode::H => -8.0,
+            ToothToleranceCode::J => -10.0,
+            ToothToleranceCode::K => -12.0,
+            ToothToleranceCode::L => -16.0,
+            ToothToleranceCode::M => -20.0,
+            ToothToleranceCode::N => -25.0,
+            ToothToleranceCode::P => -32.0,
+            ToothToleranceCode::R => -40.0,
+            ToothToleranceCode::S => -50.0,
         }
     }
 }
 
-/// 估算标准齿厚上偏差 Ess 与下偏差 Esi (µm) —— 支持 GB 10095-88 双代号（上偏差 C~K + 公差/下偏差 J~U）
-fn estimate_tooth_thickness_dev(
-    a_prime: f64,
+/// 按 GB 10095-88 表 5 (±fpt) 与表 11（14 档 C~S）精确查算齿厚上偏差 Ess 与下偏差 Esi (µm)
+fn lookup_tooth_thickness_dev_88(
     mn: f64,
     d: f64,
-    grade_g1: u8,
+    grade_g2: u8,
     es_code: ToothThicknessCode,
     ei_code: ToothToleranceCode,
 ) -> (f64, f64) {
-    // 最小法向侧隙经验基准 (GB 10095-88): j_nmin ~ 15 + 1.8*sqrt(a) + 2.5*mn (µm)
-    let jn_min_um = (15.0 + 1.8 * a_prime.sqrt() + 2.5 * mn).round();
-    let ess_base = -(jn_min_um * 0.55) * es_code.ess_multiplier();
-    // 齿厚公差 Ts：结合第 I 组精度等级与公差代号 J~U 系数
-    let grade_scale = 1.414_f64.powi(grade_g1 as i32 - 7);
-    let ts_um = ((18.0 + 2.4 * mn + 1.4 * d.sqrt()) * grade_scale * ei_code.ts_multiplier())
-        .clamp(8.0, 1200.0);
-    let ess = round_um(ess_base);
-    let esi = round_um(ess - ts_um);
+    let md_idx = md_row_index(mn, d);
+    let fpt_88 = TABLE_FPT[md_idx][(grade_g2.clamp(1, 12) - 1) as usize];
+    let ess = round_um(fpt_88 * es_code.fpt_multiplier());
+    let esi = round_um(fpt_88 * ei_code.fpt_multiplier());
     (ess, esi)
 }
 
@@ -634,6 +678,8 @@ fn calc_single_tol(
         fi_prime_one,
         fi_prime_tot,
         fr,
+        fw,
+        fi_dprime_tot,
         fu_tol,
     ) = match acc.standard {
         AccuracyStandard::Gb10095_1988 => {
@@ -647,14 +693,23 @@ fn calc_single_tol(
             } else {
                 round_um(lookup_12(TABLE_F_BETA, 500.0, g3) * (b / 500.0).sqrt())
             };
-            let fi1 = round_um((fpt_v * 1.15 + ff_v * 0.55).max(fpt_v));
-            let fit = TABLE_FI_PRIME_88[md_idx][(g1 - 1) as usize];
-            let fr_v = if d <= 1600.0 {
-                lookup_12(TABLE_FR_88, d, g1)
+            // GB 10095-88 附录 A1：Fi' = Fp + ff，fi' = 0.6*(fpt + ff)，Fi'' = 1.4*Fr
+            let fr_v = if d <= 4000.0 {
+                TABLE_FR_88[md_idx][(g1 - 1) as usize]
             } else {
-                round_um(lookup_12(TABLE_FR_88, 1600.0, g1) * (d / 1600.0).sqrt())
+                round_um(TABLE_FR_88[md_idx][(g1 - 1) as usize] * (d / 4000.0).sqrt())
             };
-            (fp, ff_v, fpt_v, fpb_v, fb, 0.0, 0.0, 0.0, 0.0, fi1, fit, fr_v, 0.0)
+            let fw_v = if d <= 4000.0 {
+                lookup_12(TABLE_FW_88, d, g1)
+            } else {
+                round_um(lookup_12(TABLE_FW_88, 4000.0, g1) * (d / 4000.0).sqrt())
+            };
+            let fi1 = round_um(0.6 * (fpt_v + ff_v));
+            let fit = round_um(fp + ff_v);
+            let fid_tot = round_um(1.4 * fr_v);
+            (
+                fp, ff_v, fpt_v, fpb_v, fb, 0.0, 0.0, 0.0, 0.0, fi1, fit, fr_v, fw_v, fid_tot, 0.0,
+            )
         }
         AccuracyStandard::Gb10095_2022 => {
             // GB/T 10095.1—2022 / ISO 1328-1:2013 第 5.3 章公式 (5)~(12)、附录 E (E.1)、附录 F (F.1/F.5)、附录 G (G.2)
@@ -691,36 +746,71 @@ fn calc_single_tol(
             let fi1 = round_iso1328(fis_raw);
             let fit = round_iso1328(fis_tot_raw);
             let fu_v = round_iso1328(fu_raw);
-            let fpb_v = round_iso1328(fpt_raw * alpha_n_deg.to_radians().cos());
-            (fp, f_alpha, fpt_v, fpb_v, f_beta_v, ffa, fha, ffb, fhb, fi1, fit, fr_v, fu_v)
+            let fpb_v = 0.0;
+            let fw_v = 0.0;
+            let fid_tot = 0.0;
+            (
+                fp, f_alpha, fpt_v, fpb_v, f_beta_v, ffa, fha, ffb, fhb, fi1, fit, fr_v, fw_v,
+                fid_tot, fu_v,
+            )
         }
     };
 
-    // 其余关联参考项目（2022 版不含 Fw / fid，仅作参考估算）：
-    let fi_dprime_one = round_um((fi_prime_one * 0.72).max(2.0));
-    let fw = round_um(fp_cum * 0.78);
-    let fi_dprime_tot = round_um(fr + fi_dprime_one * 0.5);
-
-    let (ess, esi, is_manual) = if is_pinion && acc.manual_es1 {
-        (acc.manual_ess1_um, acc.manual_esi1_um, true)
-    } else if !is_pinion && acc.manual_es2 {
-        (acc.manual_ess2_um, acc.manual_esi2_um, true)
+    let _ = a_prime;
+    let fi_dprime_one = if acc.standard == AccuracyStandard::Gb10095_1988 {
+        round_um((fi_prime_one * 0.72).max(2.0))
     } else {
-        let (e1, e2) = estimate_tooth_thickness_dev(
-            a_prime,
-            mn,
-            d,
-            g1,
-            acc.tooth_thickness_code,
-            acc.tooth_tol_code,
-        );
-        (e1, e2, false)
+        0.0
     };
 
-    let cos_an = alpha_n_deg.to_radians().cos();
+    // 严格按标准分流齿厚极限偏差：
+    // - GB 10095-88：默认按表 11 (C~S 乘第 II 组 fpt) 查算，支持手动覆盖；
+    // - GB/T 10095.1—2022：新国标已剥离齿厚偏差代号，始终由设计独立输入 Ess/Esi (µm)。
+    let (ess, esi, is_manual) = match acc.standard {
+        AccuracyStandard::Gb10095_2022 => {
+            if is_pinion {
+                (acc.manual_ess1_um, acc.manual_esi1_um, true)
+            } else {
+                (acc.manual_ess2_um, acc.manual_esi2_um, true)
+            }
+        }
+        AccuracyStandard::Gb10095_1988 => {
+            if is_pinion && acc.manual_es1 {
+                (acc.manual_ess1_um, acc.manual_esi1_um, true)
+            } else if !is_pinion && acc.manual_es2 {
+                (acc.manual_ess2_um, acc.manual_esi2_um, true)
+            } else {
+                let (e1, e2) = lookup_tooth_thickness_dev_88(
+                    mn,
+                    d,
+                    g2,
+                    acc.tooth_thickness_code,
+                    acc.tooth_tol_code,
+                );
+                (e1, e2, false)
+            }
+        }
+    };
+
+    let an_rad = alpha_n_deg.to_radians();
+    let cos_an = an_rad.cos();
+    let sin_an = an_rad.sin();
     let (hi, lo) = if ess >= esi { (ess, esi) } else { (esi, ess) };
-    let ews = (hi * cos_an * 10.0).round() / 10.0;
-    let ewi = (lo * cos_an * 10.0).round() / 10.0;
+    // GB 10095-88 表 11 附注：计入径跳折算 ±0.72·Fr·sin(αn)；
+    // GB/T 10095.1—2022：新标不含该 88 附注，按纯几何法向投影 Ess/Esi·cos(αn) 换算。
+    let (ews, ewi) = match acc.standard {
+        AccuracyStandard::Gb10095_1988 => {
+            let fr_term = 0.72 * fr * sin_an;
+            (
+                ((hi * cos_an - fr_term) * 10.0).round() / 10.0,
+                ((lo * cos_an + fr_term) * 10.0).round() / 10.0,
+            )
+        }
+        AccuracyStandard::Gb10095_2022 => (
+            (hi * cos_an * 10.0).round() / 10.0,
+            (lo * cos_an * 10.0).round() / 10.0,
+        ),
+    };
 
     GearTolerance {
         label: label.to_string(),
@@ -773,30 +863,47 @@ pub fn calculate_accuracy(
     let g3_num = acc.grade_g3.clamp(1, max_grade);
     let fa_num = acc.grade_fa.clamp(1, 12);
 
-    let code_pair = format!(
-        "{}{}",
-        acc.tooth_thickness_code.short(),
-        acc.tooth_tol_code.short()
-    );
-    let std_suffix = match acc.standard {
-        AccuracyStandard::Gb10095_1988 => "GB 10095-88",
-        AccuracyStandard::Gb10095_2022 => "GB/T 10095.1-2022",
-    };
-    let designation = if g1_num == g2_num && g2_num == g3_num {
-        format!("{g1_num}{code_pair} {std_suffix}")
-    } else {
-        format!("{g1_num}-{g2_num}-{g3_num} {code_pair} {std_suffix}")
+    let designation = match acc.standard {
+        AccuracyStandard::Gb10095_1988 => {
+            let code_pair = format!(
+                "{}{}",
+                acc.tooth_thickness_code.short(),
+                acc.tooth_tol_code.short()
+            );
+            if acc.manual_es1 && acc.manual_es2 {
+                if g1_num == g2_num && g2_num == g3_num {
+                    format!("{g1_num} GB 10095-88")
+                } else {
+                    format!("{g1_num}-{g2_num}-{g3_num} GB 10095-88")
+                }
+            } else if g1_num == g2_num && g2_num == g3_num {
+                format!("{g1_num}{code_pair} GB 10095-88")
+            } else {
+                format!("{g1_num}-{g2_num}-{g3_num} {code_pair} GB 10095-88")
+            }
+        }
+        AccuracyStandard::Gb10095_2022 => {
+            // GB/T 10095.1—2022 规范标记：仅标齿面精度等级与标准号，不混入旧标 C~S 双字母代号
+            if g1_num == g2_num && g2_num == g3_num {
+                format!("{g1_num} GB/T 10095.1-2022")
+            } else {
+                format!("{g1_num}-{g2_num}-{g3_num} GB/T 10095.1-2022")
+            }
+        }
     };
 
-    let fa_center = lookup_fa(a_prime, fa_num);
+    let fa_center = match acc.standard {
+        AccuracyStandard::Gb10095_1988 => lookup_fa(a_prime, fa_num),
+        AccuracyStandard::Gb10095_2022 => 0.0,
+    };
 
     let g1 = calc_single_tol("小齿轮 (z₁)", mn, alpha_n_deg, d1, b1, a_prime, acc, true);
     let g2 = calc_single_tol("大齿轮 (z₂)", mn, alpha_n_deg, d2, b2, a_prime, acc, false);
 
     let note = match acc.standard {
-        AccuracyStandard::Gb10095_1988 => "说明：GB 10095-88 模式下，Fp / Fr (R016..R021) / Fi' (R022..R053) / ff / fpt / fpb / Fβ / ±fa 源自原程序 datacl.xdb（已修正笔误）；Fw / fi' / fi'' / Fi'' 与双代号齿厚偏差（H 为零上偏差）按关系式估算。".into(),
+        AccuracyStandard::Gb10095_1988 => "说明：GB 10095-88 模式下，Fp(表1) / Fr(表2) / ff(表4) / fpt(表5) / fpb(表6) / Fβ(表7) / ±fa(表10) / Fw(表C1) 严格查自标准分档表；Fi'/fi'/Fi'' 按附录 A1 关系式计算；双字母齿厚偏差按表 11（C~S 乘第 II 组 fpt）精确查算，公法线平均长度极限偏差按表 11 附注计入 ±0.72·Fr·sin αn。".into(),
         AccuracyStandard::Gb10095_2022 => {
-            let mut n = "说明：GB/T 10095.1—2022 模式（等同 ISO 1328-1:2013）已按标准原文公式 (5)~(12)、附录 E (FrT=0.9FpT)、附录 F (fisT/FisT)、附录 G (fuT=2fpT) 及 5.2.3 圆整规则实现，适用 1~11 级；双字母齿厚代号为沿用 GB 10095-88 侧隙估算参考。".to_string();
+            let mut n = "说明：GB/T 10095.1—2022 模式（等同 ISO 1328-1:2013）严格按标准公式 (5)~(12)、附录 E (FrT=0.9FpT)、附录 F (fisT/FisT)、附录 G (fuT=2fpT) 及 5.2.3 圆整规则计算，适用 1~11 级；本标准仅规范单齿轮齿面几何精度，不含旧标 C~S 齿厚代号、±fa 与 Fw，齿厚极限偏差 Ess/Esi 由设计按侧隙要求独立输入，公法线偏差按 Ess/Esi·cos αn 给出。".to_string();
             if clamped_2022 {
                 n.push_str("（注：输入等级超过 11 级，已按 2022 版上限 11 级计算）");
             }
@@ -843,12 +950,13 @@ mod tests {
         assert_eq!(res.g2.f_beta_um, 16.0);
         // a=130 <= 160 -> ±fa 7级 = 23 µm
         assert_eq!(res.fa_center_um, 23.0);
-        // 核验修正过的两处 datacl.xdb 原文件笔误
+        // 核验修正过的两处 datacl.xdb 原文件笔误：
+        // R74 (表 4 ff 行 21: 1600<d<=2500, 3.5<m<=6.3, 4级 = 11.5)、R187 (±fa a=3500 9级 = 675)
         let res_fix = calculate_accuracy(
-            12.0,
+            5.0,
             20.0,
             3500.0,
-            80.0,
+            2000.0,
             40.0,
             120.0,
             40.0,
@@ -863,41 +971,58 @@ mod tests {
         );
         assert_eq!(res_fix.g1.ff_um, 11.5);
         assert_eq!(res_fix.fa_center_um, 675.0);
-        // 核验接入的 datacl.xdb R016..R021 (Fr) 与 R022..R053 (Fi')：m=8, d=608, 8-7-7
+        // 核验 GB 10095-88 实际案例：m=8, z=76 (d=608, 400<d<=800, 6.3<m<=10), 8-7-7 JL
         let r_608 = calculate_accuracy(
             8.0,
             20.0,
-            384.0,
+            484.0,
             608.0,
-            45.0,
-            160.0,
-            45.0,
+            70.0,
+            360.0,
+            50.0,
             &AccuracyInput {
                 standard: AccuracyStandard::Gb10095_1988,
                 grade_g1: 8,
                 grade_g2: 7,
                 grade_g3: 7,
                 grade_fa: 7,
+                tooth_thickness_code: ToothThicknessCode::J,
+                tooth_tol_code: ToothToleranceCode::L,
                 ..Default::default()
             },
         );
-        assert_eq!(r_608.g1.fr_um, 100.0);
-        assert_eq!(r_608.g1.fi_prime_tot, 140.0);
-        assert_eq!(r_608.g1.f_beta_um, 16.0);
-        // Ews = Ess * cos(20°)
-        assert!((res.g1.ews_um - res.g1.ess_um * 20.0_f64.to_radians().cos()).abs() < 0.2);
+        assert_eq!(r_608.g1.fp_cum_um, 160.0);
+        assert_eq!(r_608.g1.fr_um, 100.0); // 表 2: 400<d<=800, 6.3<m<=10, 8级 = 100
+        assert_eq!(r_608.g1.fw_um, 63.0);  // 表 C1: 400<d<=800, 8级 = 63
+        assert_eq!(r_608.g1.fpt_um, 25.0); // 表 5: 400<d<=800, 6.3<m<=10, 7级 = 25
+        assert_eq!(r_608.g1.fpb_um, 22.0); // 表 6: 400<d<=800, 6.3<m<=10, 7级 = 22
+        assert_eq!(r_608.g1.ff_um, 24.0);  // 表 4: 400<d<=800, 6.3<m<=10, 7级 = 24
+        assert_eq!(r_608.g1.fi_prime_tot, 184.0); // 附录 A1: Fp + ff = 160 + 24
+        assert_eq!(r_608.g1.ess_um, -250.0); // 表 11: J = -10 * fpt(7级=25)
+        assert_eq!(r_608.g1.esi_um, -400.0); // 表 11: L = -16 * fpt(7级=25)
+        // Ewms = Ess*cos(20°) - 0.72*Fr*sin(20°) = -234.92 - 24.63 = -259.6
+        // Ewmi = Esi*cos(20°) + 0.72*Fr*sin(20°) = -375.88 + 24.63 = -351.3
+        assert!((r_608.g1.ews_um - (-259.6)).abs() < 0.2);
+        assert!((r_608.g1.ewi_um - (-351.3)).abs() < 0.2);
     }
 
     #[test]
     fn test_dual_tooth_thickness_codes() {
         let base_acc = AccuracyInput {
+            standard: AccuracyStandard::Gb10095_1988,
             grade_g1: 7,
+            grade_g2: 7,
+            grade_g3: 7,
             tooth_thickness_code: ToothThicknessCode::F,
             tooth_tol_code: ToothToleranceCode::L,
             ..Default::default()
         };
         let fl = calculate_accuracy(4.0, 20.0, 130.0, 80.0, 55.0, 180.0, 50.0, &base_acc);
         assert!(fl.designation.contains("7FL"));
+        // d=80(<=125), m=4(3.5~6.3), 7级 -> fpt = 18 µm; F=-4*18=-72, L=-16*18=-288
+        assert_eq!(fl.g1.fpt_um, 18.0);
+        assert_eq!(fl.g1.ess_um, -72.0);
+        assert_eq!(fl.g1.esi_um, -288.0);
 
         let fk = calculate_accuracy(
             4.0,
@@ -913,8 +1038,9 @@ mod tests {
             },
         );
         assert!(fk.designation.contains("7FK"));
-        // K 级公差应比 L 级更严（相同上偏差 Ess，Ts 更小）
+        // K (-12*fpt) 比 L (-16*fpt) 齿厚下偏差绝对值更小，故同上偏差 F 时 Ts 更严
         assert_eq!(fk.g1.ess_um, fl.g1.ess_um);
+        assert_eq!(fk.g1.esi_um, -216.0);
         assert!(fk.g1.ts_um < fl.g1.ts_um);
 
         let jl = calculate_accuracy(
@@ -931,14 +1057,17 @@ mod tests {
             },
         );
         assert!(jl.designation.contains("7JL"));
-        // J 上偏差比 F 更小（绝对值更小，即侧隙更小）
-        assert!(jl.g1.ess_um > fl.g1.ess_um);
+        // GB 10095-88 表 11：J=-10*fpt=-180 < F=-4*fpt=-72（字母越靠后减薄量越大）
+        assert_eq!(jl.g1.ess_um, -180.0);
+        assert!(jl.g1.ess_um < fl.g1.ess_um);
 
-        // 兼容旧历史 JSON（缺少 tooth_tol_code 字段时自动默认为 L）
+        // 兼容旧历史 JSON（缺少 tooth_tol_code 字段时自动默认为 L；旧 T/U 映射至 S）
         let old_json = r#"{"grade_g1":7,"tooth_thickness_code":"G"}"#;
         let parsed: AccuracyInput = serde_json::from_str(old_json).unwrap();
         assert_eq!(parsed.tooth_thickness_code, ToothThicknessCode::G);
         assert_eq!(parsed.tooth_tol_code, ToothToleranceCode::L);
+        let legacy_tu: AccuracyInput = serde_json::from_str(r#"{"tooth_tol_code":"U"}"#).unwrap();
+        assert_eq!(legacy_tu.tooth_tol_code, ToothToleranceCode::S);
     }
 
     #[test]
@@ -948,10 +1077,22 @@ mod tests {
             grade_g1: 7,
             grade_g2: 7,
             grade_g3: 7,
+            manual_ess1_um: -50.0,
+            manual_esi1_um: -130.0,
             ..Default::default()
         };
         let res = calculate_accuracy(4.0, 20.0, 130.0, 80.0, 55.0, 180.0, 50.0, &acc);
-        assert!(res.designation.contains("GB/T 10095.1-2022"));
+        // 2022 新标标记严格不拼旧标双字母 FL/JL
+        assert_eq!(res.designation, "7 GB/T 10095.1-2022");
+        assert_eq!(res.fa_center_um, 0.0);
+        assert_eq!(res.g1.fw_um, 0.0);
+        assert_eq!(res.g1.fpb_um, 0.0);
+        // 2022 新标齿厚偏差直接采用独立输入值，公法线按 Ess/Esi·cos αn 换算
+        assert!(res.g1.is_manual_es);
+        assert_eq!(res.g1.ess_um, -50.0);
+        assert_eq!(res.g1.esi_um, -130.0);
+        assert!((res.g1.ews_um - (-50.0 * 20.0_f64.to_radians().cos())).abs() < 0.15);
+        assert!((res.g1.ewi_um - (-130.0 * 20.0_f64.to_radians().cos())).abs() < 0.15);
         // 核验 GB/T 10095.1—2022 公式 (5)~(12), E.1, F.1, F.5, G.2 (mn=4, d=80, b=55, A=7)
         assert_eq!(res.g1.fpt_um, 13.0);
         assert_eq!(res.g1.fp_cum_um, 40.0);
@@ -993,16 +1134,17 @@ mod tests {
     }
 
     #[test]
-    fn test_gb10095_h_zero_ess_and_2022_grade12_clamp() {
-        // GB 10095-88 中 H 代号对应零上偏差 Ess = 0
-        let h_acc = AccuracyInput {
+    fn test_gb10095_d_zero_ess_and_2022_grade12_clamp() {
+        // GB 10095-88 表 11 中 D 代号对应零偏差 Ess = 0（C=+1·fpt，E=-2·fpt ... S=-50·fpt）
+        let d_acc = AccuracyInput {
             standard: AccuracyStandard::Gb10095_1988,
             grade_g1: 7,
-            tooth_thickness_code: ToothThicknessCode::H,
+            grade_g2: 7,
+            tooth_thickness_code: ToothThicknessCode::D,
             ..Default::default()
         };
-        let r_h = calculate_accuracy(4.0, 20.0, 130.0, 80.0, 55.0, 180.0, 50.0, &h_acc);
-        assert_eq!(r_h.g1.ess_um, 0.0);
+        let r_d = calculate_accuracy(4.0, 20.0, 130.0, 80.0, 55.0, 180.0, 50.0, &d_acc);
+        assert_eq!(r_d.g1.ess_um, 0.0);
 
         // GB/T 10095.1-2022 仅定义 1~11 级，传入 12 级应钳位至 11 级并在说明中提示
         let g12 = AccuracyInput {

@@ -14,10 +14,14 @@ use crate::gear::gb10095::{
     self, AccuracyInput, AccuracyResult, AccuracyStandard, ToothThicknessCode, ToothToleranceCode,
 };
 use crate::gear::report;
-use crate::ui_common::{pick_save_path, status_badge};
+use crate::ui_common::{
+    pick_save_path, req_label, required_legend, required_scope, section_box_raw, sidebar_frame,
+    status_badge, sub_tab_button, Palette,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    AllScroll,
     Geometry,
     Measurement,
     Accuracy,
@@ -26,11 +30,15 @@ enum Tab {
 }
 
 impl Tab {
-    fn label(self) -> &'static str {
+    fn label(self, std: AccuracyStandard) -> &'static str {
         match self {
+            Tab::AllScroll => "全部总览",
             Tab::Geometry => "几何总览",
             Tab::Measurement => "测量与修形",
-            Tab::Accuracy => "精度公差 (GB 10095-88)",
+            Tab::Accuracy => match std {
+                AccuracyStandard::Gb10095_1988 => "精度公差 (GB 10095-88)",
+                AccuracyStandard::Gb10095_2022 => "精度公差 (GB/T 10095.1-2022)",
+            },
             Tab::ForceAndPlot => "作用力与啮合图",
             Tab::Report => "计算报告与导出",
         }
@@ -60,7 +68,7 @@ impl GearApp {
         let mut app = Self {
             input: GearInput::default(),
             acc_input: AccuracyInput::default(),
-            active_tab: Tab::Geometry,
+            active_tab: Tab::AllScroll,
             dark_mode: false,
             custom_k1_enabled: false,
             custom_k1_val: 3,
@@ -141,65 +149,15 @@ impl GearApp {
         }
     }
 
-    pub fn show_presets(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        if ui.button("预设: 内啮合").clicked() {
-            self.input = GearInput {
-                mesh_type: MeshType::Internal,
-                mn: 2.5,
-                z1: 18,
-                z2: 60,
-                beta_deg: 0.0,
-                b1: 32.0,
-                b2: 28.0,
-                shift_mode: ShiftMode::ByCoefficients,
-                x1: 0.25,
-                x2: 0.25,
-                ..GearInput::default()
-            };
-            self.input.shaper.enabled = true;
-            changed = true;
-        }
-        if ui.button("预设: 变位斜齿").clicked() {
-            self.input = GearInput {
-                mesh_type: MeshType::External,
-                mn: 3.0,
-                z1: 18,
-                z2: 53,
-                alpha_n_deg: 20.0,
-                beta_deg: 15.0,
-                b1: 45.0,
-                b2: 40.0,
-                shift_mode: ShiftMode::ByCenterDistance,
-                a_prime_target: 112.0,
-                auto_split_x: true,
-                power_kw: 22.0,
-                speed_n1_rpm: 1450.0,
-                ..GearInput::default()
-            };
-            changed = true;
-        }
-        if ui.button("预设: 标准直齿").clicked() {
-            self.input = GearInput::default();
-            self.custom_k1_enabled = false;
-            self.custom_k2_enabled = false;
-            self.custom_pin1_enabled = false;
-            self.custom_pin2_enabled = false;
-            changed = true;
-        }
-        if changed {
-            self.recalculate();
-        }
-    }
-
     pub fn show_body(&mut self, ctx: &egui::Context, dark: bool) {
         self.dark_mode = dark;
         let mut changed = false;
 
         egui::SidePanel::left("gear_inputs")
+            .frame(sidebar_frame(dark))
             .resizable(true)
-            .default_width(335.0)
-            .width_range(290.0..=440.0)
+            .default_width(340.0)
+            .width_range(295.0..=440.0)
             .show(ctx, |ui| {
                 ui.push_id("gear_left_scroll", |ui| {
                     ScrollArea::vertical().show(ui, |ui| {
@@ -212,10 +170,13 @@ impl GearApp {
             self.recalculate();
         }
 
+        let tab_accent = self.accent();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.push_id("gear_center_panel", |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     for tab in [
+                        Tab::AllScroll,
                         Tab::Geometry,
                         Tab::Measurement,
                         Tab::Accuracy,
@@ -223,15 +184,22 @@ impl GearApp {
                         Tab::Report,
                     ] {
                         let selected = self.active_tab == tab;
-                        if ui
-                            .selectable_label(selected, RichText::new(tab.label()).size(13.5).strong())
-                            .clicked()
+                        if sub_tab_button(
+                            ui,
+                            selected,
+                            tab.label(self.acc_input.standard),
+                            tab_accent,
+                            dark,
+                        )
+                        .clicked()
                         {
                             self.active_tab = tab;
                         }
                     }
                 });
+                ui.add_space(4.0);
                 ui.separator();
+                ui.add_space(4.0);
 
                 match (&self.last_result, &self.last_acc) {
                     (Ok(res), Some(acc)) => {
@@ -240,6 +208,23 @@ impl GearApp {
                         ScrollArea::vertical()
                             .id_salt("gear_main_result_scroll")
                             .show(ui, |ui| match self.active_tab {
+                                Tab::AllScroll => {
+                                    self.draw_tab_geometry(ui, &res, &acc);
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    if self.draw_tab_measurement(ui, &res) {
+                                        self.recalculate();
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    self.draw_tab_accuracy(ui, &acc);
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    self.draw_tab_force_and_plot(ui, &res);
+                                }
                                 Tab::Geometry => self.draw_tab_geometry(ui, &res, &acc),
                                 Tab::Measurement => {
                                     if self.draw_tab_measurement(ui, &res) {
@@ -325,28 +310,15 @@ impl GearApp {
     }
 
     fn card_fill(&self) -> Color32 {
-        if self.dark_mode {
-            Color32::from_rgb(38, 43, 52)
-        } else {
-            Color32::from_rgb(248, 250, 253)
-        }
+        Palette::new(self.dark_mode, self.accent()).card_fill
     }
 
     fn card_stroke(&self) -> Stroke {
-        let c = if self.dark_mode {
-            Color32::from_rgb(66, 74, 88)
-        } else {
-            Color32::from_rgb(214, 222, 232)
-        };
-        Stroke::new(1.0_f32, c)
+        Palette::new(self.dark_mode, self.accent()).card_stroke
     }
 
     fn muted_text(&self) -> Color32 {
-        if self.dark_mode {
-            Color32::from_rgb(165, 175, 190)
-        } else {
-            Color32::from_rgb(95, 108, 126)
-        }
+        Palette::new(self.dark_mode, self.accent()).muted
     }
 }
 
@@ -357,7 +329,9 @@ impl GearApp {
         let card_fill = self.card_fill();
         let card_stroke = self.card_stroke();
 
+        let dark = self.dark_mode;
         ui.add_space(4.0);
+        required_legend(ui, dark);
         // 1. 基本几何参数
         section_box_styled(ui, accent, card_fill, card_stroke, "基本几何参数", |ui| {
             ui.horizontal(|ui| {
@@ -375,16 +349,17 @@ impl GearApp {
                 .num_columns(2)
                 .spacing([10.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("法面模数 mn (mm)");
+                    req_label(ui, "法面模数 mn (mm)", dark);
                     ui.horizontal(|ui| {
-                        changed |= ui
-                            .add(
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
                                 egui::DragValue::new(&mut self.input.mn)
                                     .range(0.5..=60.0)
                                     .speed(0.1)
                                     .fixed_decimals(3),
                             )
-                            .changed();
+                            .changed()
+                        });
                         egui::ComboBox::from_id_salt("mn_combo")
                             .width(68.0)
                             .selected_text("标准")
@@ -412,16 +387,18 @@ impl GearApp {
                     });
                     ui.end_row();
 
-                    ui.label("小齿轮齿数 z1");
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut self.input.z1).range(5..=500))
-                        .changed();
+                    req_label(ui, "小齿轮齿数 z1", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(egui::DragValue::new(&mut self.input.z1).range(5..=500))
+                            .changed()
+                    });
                     ui.end_row();
 
-                    ui.label("大齿轮齿数 z2");
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut self.input.z2).range(5..=1000))
-                        .changed();
+                    req_label(ui, "大齿轮齿数 z2", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(egui::DragValue::new(&mut self.input.z2).range(5..=1000))
+                            .changed()
+                    });
                     ui.end_row();
 
                     ui.label("法面压力角 αn (°)");
@@ -435,15 +412,16 @@ impl GearApp {
                         .changed();
                     ui.end_row();
 
-                    ui.label("螺旋角 β (°)");
-                    changed |= ui
-                        .add(
+                    req_label(ui, "螺旋角 β (°)", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(
                             egui::DragValue::new(&mut self.input.beta_deg)
                                 .range(0.0..=45.0)
                                 .speed(0.2)
                                 .fixed_decimals(2),
                         )
-                        .changed();
+                        .changed()
+                    });
                     ui.end_row();
 
                     ui.label("齿顶高系数 ha*");
@@ -468,26 +446,28 @@ impl GearApp {
                         .changed();
                     ui.end_row();
 
-                    ui.label("小齿轮齿宽 b1 (mm)");
-                    changed |= ui
-                        .add(
+                    req_label(ui, "小齿轮齿宽 b1 (mm)", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(
                             egui::DragValue::new(&mut self.input.b1)
                                 .range(1.0..=1000.0)
                                 .speed(1.0)
                                 .fixed_decimals(1),
                         )
-                        .changed();
+                        .changed()
+                    });
                     ui.end_row();
 
-                    ui.label("大齿轮齿宽 b2 (mm)");
-                    changed |= ui
-                        .add(
+                    req_label(ui, "大齿轮齿宽 b2 (mm)", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(
                             egui::DragValue::new(&mut self.input.b2)
                                 .range(1.0..=1000.0)
                                 .speed(1.0)
                                 .fixed_decimals(1),
                         )
-                        .changed();
+                        .changed()
+                    });
                     ui.end_row();
                 });
 
@@ -547,52 +527,56 @@ impl GearApp {
                         ui.end_row();
                     }
                     ShiftMode::ByCenterDistance => {
-                        ui.label("实际中心距 a' (mm)");
-                        changed |= ui
-                            .add(
+                        req_label(ui, "实际中心距 a' (mm)", dark);
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
                                 egui::DragValue::new(&mut self.input.a_prime_target)
                                     .range(1.0..=5000.0)
                                     .speed(0.2)
                                     .fixed_decimals(3),
                             )
-                            .changed();
+                            .changed()
+                        });
                         ui.end_row();
                         ui.label("自动分配 x1/x2");
                         changed |= ui.checkbox(&mut self.input.auto_split_x, "开启").changed();
                         ui.end_row();
                         if !self.input.auto_split_x {
-                            ui.label("指定小齿轮 x1");
-                            changed |= ui
-                                .add(
+                            req_label(ui, "指定小齿轮 x1", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(
                                     egui::DragValue::new(&mut self.input.x1)
                                         .range(-1.5..=2.0)
                                         .speed(0.01)
                                         .fixed_decimals(4),
                                 )
-                                .changed();
+                                .changed()
+                            });
                             ui.end_row();
                         }
                     }
                     ShiftMode::BySumAndX1 => {
-                        ui.label("总变位系数 xΣ");
-                        changed |= ui
-                            .add(
+                        req_label(ui, "总变位系数 xΣ", dark);
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
                                 egui::DragValue::new(&mut self.input.x_sum_target)
                                     .range(-2.0..=3.0)
                                     .speed(0.01)
                                     .fixed_decimals(4),
                             )
-                            .changed();
+                            .changed()
+                        });
                         ui.end_row();
-                        ui.label("小齿轮变位 x1");
-                        changed |= ui
-                            .add(
+                        req_label(ui, "小齿轮变位 x1", dark);
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
                                 egui::DragValue::new(&mut self.input.x1)
                                     .range(-1.5..=2.0)
                                     .speed(0.01)
                                     .fixed_decimals(4),
                             )
-                            .changed();
+                            .changed()
+                        });
                         ui.end_row();
                     }
                 });
@@ -718,146 +702,240 @@ impl GearApp {
                 .changed();
         });
 
-        // 5. 精度等级 (GB 10095-88 / GB/T 10095-2022)
+        // 5. 精度等级 (GB 10095-88 旧标 / GB/T 10095.1—2022 新标严格分流)
         section_box_styled(ui, accent, card_fill, card_stroke, "精度标准与等级", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                changed |= ui
-                    .radio_value(
-                        &mut self.acc_input.standard,
-                        AccuracyStandard::Gb10095_1988,
-                        "88版(查表)",
-                    )
-                    .changed();
-                changed |= ui
-                    .radio_value(
-                        &mut self.acc_input.standard,
-                        AccuracyStandard::Gb10095_2022,
-                        "2022新标(公式)",
-                    )
-                    .changed();
+            let prev_std = self.acc_input.standard;
+            required_scope(ui, dark, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .radio_value(
+                            &mut self.acc_input.standard,
+                            AccuracyStandard::Gb10095_1988,
+                            "GB 10095-88 (旧标查表)",
+                        )
+                        .changed();
+                    changed |= ui
+                        .radio_value(
+                            &mut self.acc_input.standard,
+                            AccuracyStandard::Gb10095_2022,
+                            "GB/T 10095.1-2022 (新标)",
+                        )
+                        .changed();
+                });
             });
-            ui.add_space(3.0);
-            egui::Grid::new("grid_acc")
-                .num_columns(2)
-                .spacing([10.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label("第 I 组 (运动准确性)");
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.acc_input.grade_g1, 3..=12))
-                        .changed();
-                    ui.end_row();
-                    ui.label("第 II 组 (传动平稳性)");
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.acc_input.grade_g2, 3..=12))
-                        .changed();
-                    ui.end_row();
-                    ui.label("第 III 组 (载荷均匀性)");
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.acc_input.grade_g3, 3..=12))
-                        .changed();
-                    ui.end_row();
-                    ui.label("中心距偏差 ±fa 等级");
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.acc_input.grade_fa, 3..=12))
-                        .changed();
-                    ui.end_row();
-                    ui.label("齿厚上偏差代号");
-                    egui::ComboBox::from_id_salt("tt_code_es")
-                        .width(128.0)
-                        .selected_text(self.acc_input.tooth_thickness_code.label())
-                        .show_ui(ui, |ui| {
-                            for &c in ToothThicknessCode::ALL {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.acc_input.tooth_thickness_code,
-                                        c,
-                                        c.label(),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("齿厚下偏差/公差");
-                    egui::ComboBox::from_id_salt("tt_code_ei")
-                        .width(128.0)
-                        .selected_text(self.acc_input.tooth_tol_code.label())
-                        .show_ui(ui, |ui| {
-                            for &c in ToothToleranceCode::ALL {
-                                if ui
-                                    .selectable_value(
-                                        &mut self.acc_input.tooth_tol_code,
-                                        c,
-                                        c.label(),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("双代号组合");
-                    ui.label(
-                        RichText::new(format!(
-                            "{}{}  (GB 10095-88)",
-                            self.acc_input.tooth_thickness_code.short(),
-                            self.acc_input.tooth_tol_code.short()
-                        ))
-                        .strong()
-                        .color(accent),
-                    );
-                    ui.end_row();
-                });
-
-            ui.add_space(4.0);
-            changed |= ui
-                .checkbox(&mut self.acc_input.manual_es1, "手动输入小齿轮齿厚偏差 (µm)")
-                .changed();
-            if self.acc_input.manual_es1 {
-                ui.horizontal(|ui| {
-                    ui.label("Ess:");
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut self.acc_input.manual_ess1_um)
-                                .speed(2.0)
-                                .fixed_decimals(0),
-                        )
-                        .changed();
-                    ui.label("Esi:");
-                    changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut self.acc_input.manual_esi1_um)
-                                .speed(2.0)
-                                .fixed_decimals(0),
-                        )
-                        .changed();
-                });
+            if self.acc_input.standard != prev_std
+                && self.acc_input.standard == AccuracyStandard::Gb10095_2022
+            {
+                self.acc_input.grade_g1 = self.acc_input.grade_g1.min(11);
+                self.acc_input.grade_g2 = self.acc_input.grade_g2.min(11);
+                self.acc_input.grade_g3 = self.acc_input.grade_g3.min(11);
             }
-            changed |= ui
-                .checkbox(&mut self.acc_input.manual_es2, "手动输入大齿轮齿厚偏差 (µm)")
-                .changed();
-            if self.acc_input.manual_es2 {
-                ui.horizontal(|ui| {
-                    ui.label("Ess:");
+            ui.add_space(3.0);
+
+            match self.acc_input.standard {
+                AccuracyStandard::Gb10095_1988 => {
+                    egui::Grid::new("grid_acc_88")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            req_label(ui, "第 I 组 (运动准确性)", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(egui::Slider::new(&mut self.acc_input.grade_g1, 3..=12))
+                                    .changed()
+                            });
+                            ui.end_row();
+                            req_label(ui, "第 II 组 (传动平稳性)", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(egui::Slider::new(&mut self.acc_input.grade_g2, 3..=12))
+                                    .changed()
+                            });
+                            ui.end_row();
+                            req_label(ui, "第 III 组 (载荷均匀性)", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(egui::Slider::new(&mut self.acc_input.grade_g3, 3..=12))
+                                    .changed()
+                            });
+                            ui.end_row();
+                            ui.label("中心距偏差 ±fa 等级");
+                            changed |= ui
+                                .add(egui::Slider::new(&mut self.acc_input.grade_fa, 3..=12))
+                                .changed();
+                            ui.end_row();
+                            req_label(ui, "齿厚上偏差代号 (C~S)", dark);
+                            required_scope(ui, dark, |ui| {
+                                egui::ComboBox::from_id_salt("tt_code_es")
+                                    .width(128.0)
+                                    .selected_text(self.acc_input.tooth_thickness_code.label())
+                                    .show_ui(ui, |ui| {
+                                        for &c in ToothThicknessCode::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.acc_input.tooth_thickness_code,
+                                                    c,
+                                                    c.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                            });
+                            ui.end_row();
+                            req_label(ui, "齿厚下偏差代号 (C~S)", dark);
+                            required_scope(ui, dark, |ui| {
+                                egui::ComboBox::from_id_salt("tt_code_ei")
+                                    .width(128.0)
+                                    .selected_text(self.acc_input.tooth_tol_code.label())
+                                    .show_ui(ui, |ui| {
+                                        for &c in ToothToleranceCode::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.acc_input.tooth_tol_code,
+                                                    c,
+                                                    c.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+                            });
+                            ui.end_row();
+                            ui.label("表 11 双代号组合");
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}{}  (GB 10095-88)",
+                                    self.acc_input.tooth_thickness_code.short(),
+                                    self.acc_input.tooth_tol_code.short()
+                                ))
+                                .strong()
+                                .color(accent),
+                            );
+                            ui.end_row();
+                        });
+
+                    ui.add_space(4.0);
                     changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut self.acc_input.manual_ess2_um)
-                                .speed(2.0)
-                                .fixed_decimals(0),
-                        )
+                        .checkbox(&mut self.acc_input.manual_es1, "手动覆盖小齿轮齿厚偏差 (µm)")
                         .changed();
-                    ui.label("Esi:");
+                    if self.acc_input.manual_es1 {
+                        ui.horizontal(|ui| {
+                            ui.label("Ess:");
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.acc_input.manual_ess1_um)
+                                        .speed(2.0)
+                                        .fixed_decimals(0),
+                                )
+                                .changed();
+                            ui.label("Esi:");
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.acc_input.manual_esi1_um)
+                                        .speed(2.0)
+                                        .fixed_decimals(0),
+                                )
+                                .changed();
+                        });
+                    }
                     changed |= ui
-                        .add(
-                            egui::DragValue::new(&mut self.acc_input.manual_esi2_um)
-                                .speed(2.0)
-                                .fixed_decimals(0),
-                        )
+                        .checkbox(&mut self.acc_input.manual_es2, "手动覆盖大齿轮齿厚偏差 (µm)")
                         .changed();
-                });
+                    if self.acc_input.manual_es2 {
+                        ui.horizontal(|ui| {
+                            ui.label("Ess:");
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.acc_input.manual_ess2_um)
+                                        .speed(2.0)
+                                        .fixed_decimals(0),
+                                )
+                                .changed();
+                            ui.label("Esi:");
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut self.acc_input.manual_esi2_um)
+                                        .speed(2.0)
+                                        .fixed_decimals(0),
+                                )
+                                .changed();
+                        });
+                    }
+                }
+                AccuracyStandard::Gb10095_2022 => {
+                    egui::Grid::new("grid_acc_2022")
+                        .num_columns(2)
+                        .spacing([10.0, 6.0])
+                        .show(ui, |ui| {
+                            req_label(ui, "齿距累积等级 (FpT/FrT)", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(egui::Slider::new(&mut self.acc_input.grade_g1, 1..=11))
+                                    .changed()
+                            });
+                            ui.end_row();
+                            req_label(ui, "齿距/齿廓等级 (fpT/FαT)", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(egui::Slider::new(&mut self.acc_input.grade_g2, 1..=11))
+                                    .changed()
+                            });
+                            ui.end_row();
+                            req_label(ui, "螺旋线等级 (FβT)", dark);
+                            changed |= required_scope(ui, dark, |ui| {
+                                ui.add(egui::Slider::new(&mut self.acc_input.grade_g3, 1..=11))
+                                    .changed()
+                            });
+                            ui.end_row();
+                        });
+
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("设计齿厚极限偏差 (µm) — 2022 新标不含旧标 C~S 代号，由设计独立给定：")
+                            .size(11.5)
+                            .color(self.muted_text()),
+                    );
+                    ui.horizontal(|ui| {
+                        req_label(ui, "小齿轮 Ess:", dark);
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.acc_input.manual_ess1_um)
+                                    .speed(2.0)
+                                    .fixed_decimals(0),
+                            )
+                            .changed()
+                        });
+                        ui.label("Esi:");
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.acc_input.manual_esi1_um)
+                                    .speed(2.0)
+                                    .fixed_decimals(0),
+                            )
+                            .changed()
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        req_label(ui, "大齿轮 Ess:", dark);
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.acc_input.manual_ess2_um)
+                                    .speed(2.0)
+                                    .fixed_decimals(0),
+                            )
+                            .changed()
+                        });
+                        ui.label("Esi:");
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.acc_input.manual_esi2_um)
+                                    .speed(2.0)
+                                    .fixed_decimals(0),
+                            )
+                            .changed()
+                        });
+                    });
+                }
             }
         });
 
@@ -891,43 +969,7 @@ impl GearApp {
     }
 
     fn kpi_row(&self, ui: &mut egui::Ui, cards: &[(&str, String, String)]) {
-        if cards.is_empty() {
-            return;
-        }
-        let gap = 8.0_f32;
-        let avail = ui.available_width().max(240.0);
-        let min_card_w = 148.0_f32;
-        let max_cols = ((avail + gap) / (min_card_w + gap)).floor() as usize;
-        let cols = max_cols.max(1).min(cards.len());
-        let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(120.0);
-
-        for chunk in cards.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (title, value, sub) in chunk {
-                    self.kpi_card(ui, card_w, title, value, sub);
-                }
-            });
-            ui.add_space(gap);
-        }
-    }
-
-    fn kpi_card(&self, ui: &mut egui::Ui, width: f32, title: &str, value: &str, sub: &str) {
-        let inner_w = (width - 20.0).max(96.0);
-        egui::Frame::new()
-            .fill(self.card_fill())
-            .stroke(self.card_stroke())
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width(inner_w);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(title).size(11.5).color(self.muted_text()));
-                    ui.label(RichText::new(value).size(17.5).strong().color(self.accent()));
-                    ui.label(RichText::new(sub).size(11.0).color(self.muted_text()));
-                });
-            });
+        crate::ui_common::kpi_row(ui, Palette::new(self.dark_mode, self.accent()), cards);
     }
 
     fn draw_tab_geometry(&self, ui: &mut egui::Ui, res: &GearResult, acc: &AccuracyResult) {
@@ -957,8 +999,13 @@ impl GearApp {
                 ),
                 (
                     "精度等级代号",
-                    acc.designation.replace(" GB 10095-88", ""),
-                    format!("±fa = ±{:.0} µm", acc.fa_center_um),
+                    acc.designation
+                        .replace(" GB 10095-88", "")
+                        .replace(" GB/T 10095.1-2022", ""),
+                    match acc.standard {
+                        AccuracyStandard::Gb10095_1988 => format!("±fa = ±{:.0} µm", acc.fa_center_um),
+                        AccuracyStandard::Gb10095_2022 => "GB/T 10095.1-2022".into(),
+                    },
                 ),
             ],
         );
@@ -1249,28 +1296,36 @@ impl GearApp {
             AccuracyStandard::Gb10095_1988 => "旧标 GB 10095-88",
             AccuracyStandard::Gb10095_2022 => "现行 GB/T 10095.1-2022",
         };
-        let src_note = match acc.standard {
-            AccuracyStandard::Gb10095_1988 => "datacl.xdb",
-            AccuracyStandard::Gb10095_2022 => "ISO 1328 公式",
+        let second_kpi = match acc.standard {
+            AccuracyStandard::Gb10095_1988 => (
+                "中心距极限偏差 ±fa",
+                format!("±{:.1} µm", acc.fa_center_um),
+                format!("表 10 等级 {} 级", acc.grade_fa),
+            ),
+            AccuracyStandard::Gb10095_2022 => (
+                "单项公差等级 (1~11)",
+                format!("{}-{}-{}", acc.grade_g1, acc.grade_g2, acc.grade_g3),
+                "FpT - (fpT,FαT) - FβT".into(),
+            ),
+        };
+        let ew_sub: String = match acc.standard {
+            AccuracyStandard::Gb10095_1988 => "Ewms / Ewmi (µm)".into(),
+            AccuracyStandard::Gb10095_2022 => "Ews / Ewi (Ess·cos αn, µm)".into(),
         };
         self.kpi_row(
             ui,
             &[
-                ("精度代号", acc.designation.clone(), std_label.into()),
-                (
-                    "中心距极限偏差 ±fa",
-                    format!("±{:.1} µm", acc.fa_center_um),
-                    format!("等级 {} 级", acc.grade_fa),
-                ),
+                ("精度标记", acc.designation.clone(), std_label.into()),
+                second_kpi,
                 (
                     "小齿轮公法线偏差",
                     format!("{:+.1} / {:+.1}", acc.g1.ews_um, acc.g1.ewi_um),
-                    "Ews / Ewi (µm)".into(),
+                    ew_sub.clone(),
                 ),
                 (
                     "大齿轮公法线偏差",
                     format!("{:+.1} / {:+.1}", acc.g2.ews_um, acc.g2.ewi_um),
-                    "Ews / Ewi (µm)".into(),
+                    ew_sub,
                 ),
             ],
         );
@@ -1282,40 +1337,52 @@ impl GearApp {
                 .striped(true)
                 .spacing([24.0, 5.5])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("组别").strong());
+                    ui.label(RichText::new("分类").strong());
                     ui.label(RichText::new("符号与名称").strong());
                     ui.label(RichText::new("小齿轮").strong());
                     ui.label(RichText::new("大齿轮").strong());
-                    ui.label(RichText::new("备注").strong());
+                    ui.label(RichText::new("依据 / 备注").strong());
                     ui.end_row();
 
-                    let mut rows: Vec<(&str, &str, String, String, &str)> = vec![
-                        ("第 I 组", "Fp 齿距累积总公差", format!("{:.1}", acc.g1.fp_cum_um), format!("{:.1}", acc.g2.fp_cum_um), src_note),
-                        ("第 I 组", "Fi' 切向综合总公差", format!("{:.1}", acc.g1.fi_prime_tot), format!("{:.1}", acc.g2.fi_prime_tot), if acc.standard == AccuracyStandard::Gb10095_2022 { "附录 F (F.5)" } else { "datacl.xdb (R022..R053)" }),
-                        ("第 I 组", "Fr 齿圈径向跳动公差", format!("{:.1}", acc.g1.fr_um), format!("{:.1}", acc.g2.fr_um), if acc.standard == AccuracyStandard::Gb10095_2022 { "附录 E (0.9·FpT)" } else { "datacl.xdb (R016..R021)" }),
-                        ("第 I 组", "Fw 公法线长度变动公差", format!("{:.1}", acc.g1.fw_um), format!("{:.1}", acc.g2.fw_um), "关系估算"),
-                        ("第 I 组", "Fi'' 径向综合总公差", format!("{:.1}", acc.g1.fi_dprime_tot), format!("{:.1}", acc.g2.fi_dprime_tot), "关系估算"),
-                        ("第 II 组", "±fpt 齿距极限偏差", format!("±{:.1}", acc.g1.fpt_um), format!("±{:.1}", acc.g2.fpt_um), src_note),
-                        ("第 II 组", "±fpb 基节极限偏差", format!("±{:.1}", acc.g1.fpb_um), format!("±{:.1}", acc.g2.fpb_um), src_note),
-                        ("第 II 组", if acc.standard == AccuracyStandard::Gb10095_2022 { "Fα 齿廓总公差" } else { "ff 齿形公差" }, format!("{:.1}", acc.g1.ff_um), format!("{:.1}", acc.g2.ff_um), src_note),
-                        ("第 II 组", "fi' 一齿切向综合公差", format!("{:.1}", acc.g1.fi_prime_one), format!("{:.1}", acc.g2.fi_prime_one), if acc.standard == AccuracyStandard::Gb10095_2022 { "附录 F (F.1)" } else { "关系估算" }),
-                        ("第 II 组", "fi'' 一齿径向综合公差", format!("{:.1}", acc.g1.fi_dprime_one), format!("{:.1}", acc.g2.fi_dprime_one), "关系估算"),
-                        ("第 III 组", if acc.standard == AccuracyStandard::Gb10095_2022 { "Fβ 螺旋线总公差" } else { "Fβ 齿向公差" }, format!("{:.1}", acc.g1.f_beta_um), format!("{:.1}", acc.g2.f_beta_um), src_note),
-                    ];
-                    if acc.standard == AccuracyStandard::Gb10095_2022 {
-                        rows.push(("2022分项", "ffαT 齿廓形状公差", format!("{:.1}", acc.g1.ff_alpha_um), format!("{:.1}", acc.g2.ff_alpha_um), "公式 (8)"));
-                        rows.push(("2022分项", "±fHαT 齿廓倾斜公差", format!("±{:.1}", acc.g1.fh_alpha_um), format!("±{:.1}", acc.g2.fh_alpha_um), "公式 (7)"));
-                        rows.push(("2022分项", "ffβT 螺旋线形状公差", format!("{:.1}", acc.g1.ff_beta_um), format!("{:.1}", acc.g2.ff_beta_um), "公式 (11)"));
-                        rows.push(("2022分项", "±fHβT 螺旋线倾斜公差", format!("±{:.1}", acc.g1.fh_beta_um), format!("±{:.1}", acc.g2.fh_beta_um), "公式 (10)"));
-                        rows.push(("2022附录", "fuT 相邻齿距差公差", format!("{:.1}", acc.g1.fu_um), format!("{:.1}", acc.g2.fu_um), "附录 G (2·fpT)"));
-                    }
-                    rows.extend([
-                        ("齿厚", "Ess 齿厚上偏差", format!("{:+.1}", acc.g1.ess_um), format!("{:+.1}", acc.g2.ess_um), if acc.g1.is_manual_es || acc.g2.is_manual_es { "含手动输入" } else { "双代号估算" }),
-                        ("齿厚", "Esi 齿厚下偏差", format!("{:+.1}", acc.g1.esi_um), format!("{:+.1}", acc.g2.esi_um), ""),
-                        ("齿厚", "Ts 齿厚公差 (Ess-Esi)", format!("{:.1}", acc.g1.ts_um), format!("{:.1}", acc.g2.ts_um), ""),
-                        ("公法线", "Ews 公法线上偏差", format!("{:+.1}", acc.g1.ews_um), format!("{:+.1}", acc.g2.ews_um), "Ess·cos αn"),
-                        ("公法线", "Ewi 公法线下偏差", format!("{:+.1}", acc.g1.ewi_um), format!("{:+.1}", acc.g2.ewi_um), "Esi·cos αn"),
-                    ]);
+                    let rows: Vec<(&str, &str, String, String, &str)> = match acc.standard {
+                        AccuracyStandard::Gb10095_1988 => vec![
+                            ("第 I 组", "Fp 齿距累积总公差", format!("{:.1}", acc.g1.fp_cum_um), format!("{:.1}", acc.g2.fp_cum_um), "表 1 (d)"),
+                            ("第 I 组", "Fi' 切向综合总公差", format!("{:.1}", acc.g1.fi_prime_tot), format!("{:.1}", acc.g2.fi_prime_tot), "附录 A1 (Fp+ff)"),
+                            ("第 I 组", "Fr 齿圈径向跳动公差", format!("{:.1}", acc.g1.fr_um), format!("{:.1}", acc.g2.fr_um), "表 2 (d×m)"),
+                            ("第 I 组", "Fw 公法线长度变动公差", format!("{:.1}", acc.g1.fw_um), format!("{:.1}", acc.g2.fw_um), "表 C1 (d)"),
+                            ("第 I 组", "Fi'' 径向综合总公差", format!("{:.1}", acc.g1.fi_dprime_tot), format!("{:.1}", acc.g2.fi_dprime_tot), "附录 A1 (1.4·Fr)"),
+                            ("第 II 组", "±fpt 齿距极限偏差", format!("±{:.1}", acc.g1.fpt_um), format!("±{:.1}", acc.g2.fpt_um), "表 5 (d×m)"),
+                            ("第 II 组", "±fpb 基节极限偏差", format!("±{:.1}", acc.g1.fpb_um), format!("±{:.1}", acc.g2.fpb_um), "表 6 (d×m)"),
+                            ("第 II 组", "ff 齿形公差", format!("{:.1}", acc.g1.ff_um), format!("{:.1}", acc.g2.ff_um), "表 4 (d×m)"),
+                            ("第 II 组", "fi' 一齿切向综合公差", format!("{:.1}", acc.g1.fi_prime_one), format!("{:.1}", acc.g2.fi_prime_one), "附录 A1 (0.6(fpt+ff))"),
+                            ("第 II 组", "fi'' 一齿径向综合公差", format!("{:.1}", acc.g1.fi_dprime_one), format!("{:.1}", acc.g2.fi_dprime_one), "参考估算"),
+                            ("第 III 组", "Fβ 齿向公差", format!("{:.1}", acc.g1.f_beta_um), format!("{:.1}", acc.g2.f_beta_um), "表 7 (b)"),
+                            ("齿厚", "Ess 齿厚上偏差", format!("{:+.1}", acc.g1.ess_um), format!("{:+.1}", acc.g2.ess_um), if acc.g1.is_manual_es || acc.g2.is_manual_es { "含手动覆盖" } else { "表 11 (C~S·fpt)" }),
+                            ("齿厚", "Esi 齿厚下偏差", format!("{:+.1}", acc.g1.esi_um), format!("{:+.1}", acc.g2.esi_um), "表 11 (同表查算)"),
+                            ("齿厚", "Ts 齿厚公差 (Ess-Esi)", format!("{:.1}", acc.g1.ts_um), format!("{:.1}", acc.g2.ts_um), ""),
+                            ("公法线", "Ewms 公法线平均上偏差", format!("{:+.1}", acc.g1.ews_um), format!("{:+.1}", acc.g2.ews_um), "Ess·cos αn - 0.72·Fr·sin αn"),
+                            ("公法线", "Ewmi 公法线平均下偏差", format!("{:+.1}", acc.g1.ewi_um), format!("{:+.1}", acc.g2.ewi_um), "Esi·cos αn + 0.72·Fr·sin αn"),
+                        ],
+                        AccuracyStandard::Gb10095_2022 => vec![
+                            ("齿距", "±fpT 单个齿距公差", format!("±{:.1}", acc.g1.fpt_um), format!("±{:.1}", acc.g2.fpt_um), "5.3.1 公式 (5)"),
+                            ("齿距", "FpT 齿距累积总公差", format!("{:.1}", acc.g1.fp_cum_um), format!("{:.1}", acc.g2.fp_cum_um), "5.3.2 公式 (6)"),
+                            ("齿距", "fuT 相邻齿距差公差", format!("{:.1}", acc.g1.fu_um), format!("{:.1}", acc.g2.fu_um), "附录 G (G.2: 2·fpT)"),
+                            ("齿廓", "±fHαT 齿廓倾斜公差", format!("±{:.1}", acc.g1.fh_alpha_um), format!("±{:.1}", acc.g2.fh_alpha_um), "5.3.3.1 公式 (7)"),
+                            ("齿廓", "ffαT 齿廓形状公差", format!("{:.1}", acc.g1.ff_alpha_um), format!("{:.1}", acc.g2.ff_alpha_um), "5.3.3.2 公式 (8)"),
+                            ("齿廓", "FαT 齿廓总公差", format!("{:.1}", acc.g1.ff_um), format!("{:.1}", acc.g2.ff_um), "5.3.3.3 公式 (9)"),
+                            ("螺旋线", "±fHβT 螺旋线倾斜公差", format!("±{:.1}", acc.g1.fh_beta_um), format!("±{:.1}", acc.g2.fh_beta_um), "5.3.4.1 公式 (10)"),
+                            ("螺旋线", "ffβT 螺旋线形状公差", format!("{:.1}", acc.g1.ff_beta_um), format!("{:.1}", acc.g2.ff_beta_um), "5.3.4.2 公式 (11)"),
+                            ("螺旋线", "FβT 螺旋线总公差", format!("{:.1}", acc.g1.f_beta_um), format!("{:.1}", acc.g2.f_beta_um), "5.3.4.3 公式 (12)"),
+                            ("附录可选", "FrT 齿圈径向跳动公差", format!("{:.1}", acc.g1.fr_um), format!("{:.1}", acc.g2.fr_um), "附录 E (E.1: 0.9·FpT)"),
+                            ("附录可选", "fisT 一齿切向综合公差", format!("{:.1}", acc.g1.fi_prime_one), format!("{:.1}", acc.g2.fi_prime_one), "附录 F (F.1)"),
+                            ("附录可选", "FisT 切向综合总公差", format!("{:.1}", acc.g1.fi_prime_tot), format!("{:.1}", acc.g2.fi_prime_tot), "附录 F (F.5)"),
+                            ("独立齿厚", "Ess 齿厚上偏差", format!("{:+.1}", acc.g1.ess_um), format!("{:+.1}", acc.g2.ess_um), "设计独立给定"),
+                            ("独立齿厚", "Esi 齿厚下偏差", format!("{:+.1}", acc.g1.esi_um), format!("{:+.1}", acc.g2.esi_um), "设计独立给定"),
+                            ("独立齿厚", "Ts 齿厚公差 (Ess-Esi)", format!("{:.1}", acc.g1.ts_um), format!("{:.1}", acc.g2.ts_um), ""),
+                            ("公法线", "Ews 公法线上偏差", format!("{:+.1}", acc.g1.ews_um), format!("{:+.1}", acc.g2.ews_um), "Ess·cos αn"),
+                            ("公法线", "Ewi 公法线下偏差", format!("{:+.1}", acc.g1.ewi_um), format!("{:+.1}", acc.g2.ewi_um), "Esi·cos αn"),
+                        ],
+                    };
                     for (grp, name, v1, v2, note) in rows {
                         ui.label(RichText::new(grp).small().color(self.muted_text()));
                         ui.label(name);
@@ -1597,18 +1664,7 @@ fn section_box_styled(
     title: &str,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).strong().size(13.5).color(accent));
-            ui.add_space(4.0);
-            body(ui);
-        });
-    ui.add_space(8.0);
+    section_box_raw(ui, fill.r() < 128, accent, fill, stroke, title, body);
 }
 
 fn badge(ui: &mut egui::Ui, label: &str, ok: bool) {
@@ -1679,12 +1735,25 @@ mod tests {
             app.recalculate();
             let res = app.last_result.clone().unwrap();
             let acc = app.last_acc.clone().unwrap();
-            for tab in [Tab::Geometry, Tab::Measurement, Tab::Accuracy, Tab::ForceAndPlot, Tab::Report] {
+            for tab in [
+                Tab::AllScroll,
+                Tab::Geometry,
+                Tab::Measurement,
+                Tab::Accuracy,
+                Tab::ForceAndPlot,
+                Tab::Report,
+            ] {
                 app.active_tab = tab;
                 let mut raw = egui::RawInput::default();
                 raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 840.0)));
                 let full_out = ctx.run(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| match app.active_tab {
+                        Tab::AllScroll => {
+                            app.draw_tab_geometry(ui, &res, &acc);
+                            let _ = app.draw_tab_measurement(ui, &res);
+                            app.draw_tab_accuracy(ui, &acc);
+                            app.draw_tab_force_and_plot(ui, &res);
+                        }
                         Tab::Geometry => app.draw_tab_geometry(ui, &res, &acc),
                         Tab::Measurement => { let _ = app.draw_tab_measurement(ui, &res); }
                         Tab::Accuracy => app.draw_tab_accuracy(ui, &acc),

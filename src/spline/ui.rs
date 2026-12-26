@@ -12,10 +12,14 @@ use crate::spline::calc::{
 };
 use crate::spline::gb3478_2008::FrGrade;
 use crate::spline::report;
-use crate::ui_common::{pick_save_path, status_badge};
+use crate::ui_common::{
+    draw_spline_fit_analysis, pick_save_path, req_label, required_legend, required_scope,
+    section_box_raw, sidebar_frame, status_badge, sub_tab_button, Palette, SplineFitDiagramData,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    AllScroll,
     Geometry,
     Measurement,
     Strength,
@@ -26,10 +30,11 @@ enum Tab {
 impl Tab {
     fn label(self) -> &'static str {
         match self {
+            Tab::AllScroll => "全部总览",
             Tab::Geometry => "几何与齿隙",
             Tab::Measurement => "量棒与公法线",
             Tab::Strength => "强度校核",
-            Tab::Diagram => "花键截面图",
+            Tab::Diagram => "配合分析与截面图",
             Tab::Report => "报告与导出",
         }
     }
@@ -53,7 +58,7 @@ impl SplineApp {
     pub fn new() -> Self {
         let mut app = Self {
             input: SplineInput::default(),
-            active_tab: Tab::Geometry,
+            active_tab: Tab::AllScroll,
             dark_mode: false,
             custom_pin_int_on: false,
             custom_pin_int_val: 2.16,
@@ -125,79 +130,15 @@ impl SplineApp {
         }
     }
 
-    pub fn show_presets(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        if ui.button("预设: JASO").clicked() {
-            self.input = SplineInput {
-                standard: SplineStandard::Jaso,
-                m: 1.5,
-                z: 22,
-                alpha_deg: 30.0,
-                root_form: RootForm::Fillet,
-                jaso_fit: JasoFitClass::B,
-                fit_length: 25.0,
-                ..SplineInput::default()
-            };
-            self.custom_pin_int_on = false;
-            self.custom_pin_ext_on = false;
-            self.custom_k_on = false;
-            changed = true;
-        }
-        if ui.button("预设: 45°圆齿根").clicked() {
-            self.input = SplineInput {
-                standard: SplineStandard::Gb3478_2008,
-                m: 1.0,
-                z: 24,
-                alpha_deg: 45.0,
-                root_form: RootForm::Fillet,
-                tol_grade: 5,
-                ext_fit: ExtFitClass::F,
-                fit_length: 20.0,
-                ..SplineInput::default()
-            };
-            self.custom_pin_int_on = false;
-            self.custom_pin_ext_on = false;
-            self.custom_k_on = false;
-            changed = true;
-        }
-        if ui.button("预设: 30°平齿根").clicked() {
-            self.input = SplineInput::default();
-            self.custom_pin_int_on = false;
-            self.custom_pin_ext_on = false;
-            self.custom_k_on = false;
-            changed = true;
-        }
-        if ui.button("预设: 2008附录C.1").clicked() {
-            self.input = SplineInput {
-                standard: SplineStandard::Gb3478_2008,
-                m: 1.0,
-                z: 25,
-                alpha_deg: 30.0,
-                root_form: RootForm::Flat,
-                tol_grade: 5,
-                ext_fit: ExtFitClass::H,
-                fit_length: 12.5,
-                use_std_lambda_len: true,
-                ..SplineInput::default()
-            };
-            self.custom_pin_int_on = false;
-            self.custom_pin_ext_on = false;
-            self.custom_k_on = false;
-            changed = true;
-        }
-        if changed {
-            self.recalculate();
-        }
-    }
-
     pub fn show_body(&mut self, ctx: &egui::Context, dark: bool) {
         self.dark_mode = dark;
         let mut changed = false;
 
         egui::SidePanel::left("spline_inputs")
+            .frame(sidebar_frame(dark))
             .resizable(true)
-            .default_width(335.0)
-            .width_range(290.0..=440.0)
+            .default_width(340.0)
+            .width_range(295.0..=440.0)
             .show(ctx, |ui| {
                 ui.push_id("spline_left_scroll", |ui| {
                     ScrollArea::vertical().show(ui, |ui| {
@@ -210,10 +151,13 @@ impl SplineApp {
             self.recalculate();
         }
 
+        let tab_accent = self.accent();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.push_id("spline_center_panel", |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     for tab in [
+                        Tab::AllScroll,
                         Tab::Geometry,
                         Tab::Measurement,
                         Tab::Strength,
@@ -221,15 +165,14 @@ impl SplineApp {
                         Tab::Report,
                     ] {
                         let selected = self.active_tab == tab;
-                        if ui
-                            .selectable_label(selected, RichText::new(tab.label()).size(13.5).strong())
-                            .clicked()
-                        {
+                        if sub_tab_button(ui, selected, tab.label(), tab_accent, dark).clicked() {
                             self.active_tab = tab;
                         }
                     }
                 });
+                ui.add_space(4.0);
                 ui.separator();
+                ui.add_space(4.0);
 
                 match &self.last_result {
                     Ok(res) => {
@@ -237,6 +180,23 @@ impl SplineApp {
                         ScrollArea::vertical()
                             .id_salt("spline_main_scroll")
                             .show(ui, |ui| match self.active_tab {
+                                Tab::AllScroll => {
+                                    self.draw_tab_geometry(ui, &res);
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    if self.draw_tab_measurement(ui, &res) {
+                                        self.recalculate();
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    self.draw_tab_strength(ui, &res);
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    self.draw_tab_diagram(ui, &res);
+                                }
                                 Tab::Geometry => self.draw_tab_geometry(ui, &res),
                                 Tab::Measurement => {
                                     if self.draw_tab_measurement(ui, &res) {
@@ -292,35 +252,22 @@ impl SplineApp {
 
     fn accent(&self) -> Color32 {
         if self.dark_mode {
-            Color32::from_rgb(96, 165, 250)
+            Color32::from_rgb(45, 212, 191)
         } else {
-            Color32::from_rgb(20, 108, 120)
+            Color32::from_rgb(15, 118, 110)
         }
     }
 
     fn card_fill(&self) -> Color32 {
-        if self.dark_mode {
-            Color32::from_rgb(38, 43, 52)
-        } else {
-            Color32::from_rgb(248, 250, 252)
-        }
+        Palette::new(self.dark_mode, self.accent()).card_fill
     }
 
     fn card_stroke(&self) -> Stroke {
-        let c = if self.dark_mode {
-            Color32::from_rgb(66, 74, 88)
-        } else {
-            Color32::from_rgb(212, 222, 228)
-        };
-        Stroke::new(1.0_f32, c)
+        Palette::new(self.dark_mode, self.accent()).card_stroke
     }
 
     fn muted_text(&self) -> Color32 {
-        if self.dark_mode {
-            Color32::from_rgb(165, 175, 190)
-        } else {
-            Color32::from_rgb(92, 106, 118)
-        }
+        Palette::new(self.dark_mode, self.accent()).muted
     }
 }
 
@@ -331,30 +278,34 @@ impl SplineApp {
         let fill = self.card_fill();
         let stroke = self.card_stroke();
 
+        let dark = self.dark_mode;
         ui.add_space(4.0);
+        required_legend(ui, dark);
         section_box_styled(ui, accent, fill, stroke, "标准与基本参数", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                changed |= ui
-                    .radio_value(
-                        &mut self.input.standard,
-                        SplineStandard::Gb3478_2008,
-                        "GB/T 3478-2008",
-                    )
-                    .changed();
-                changed |= ui
-                    .radio_value(
-                        &mut self.input.standard,
-                        SplineStandard::Gb3478_1995,
-                        "1995旧版",
-                    )
-                    .changed();
-                changed |= ui
-                    .radio_value(
-                        &mut self.input.standard,
-                        SplineStandard::Jaso,
-                        "JASO",
-                    )
-                    .changed();
+            required_scope(ui, dark, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    changed |= ui
+                        .radio_value(
+                            &mut self.input.standard,
+                            SplineStandard::Gb3478_2008,
+                            "GB/T 3478-2008",
+                        )
+                        .changed();
+                    changed |= ui
+                        .radio_value(
+                            &mut self.input.standard,
+                            SplineStandard::Gb3478_1995,
+                            "1995旧版",
+                        )
+                        .changed();
+                    changed |= ui
+                        .radio_value(
+                            &mut self.input.standard,
+                            SplineStandard::Jaso,
+                            "JASO",
+                        )
+                        .changed();
+                });
             });
             ui.add_space(4.0);
 
@@ -362,16 +313,17 @@ impl SplineApp {
                 .num_columns(2)
                 .spacing([10.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("模数 m (mm)");
+                    req_label(ui, "模数 m (mm)", dark);
                     ui.horizontal(|ui| {
-                        changed |= ui
-                            .add(
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
                                 egui::DragValue::new(&mut self.input.m)
                                     .range(0.25..=25.0)
                                     .speed(0.05)
                                     .fixed_decimals(3),
                             )
-                            .changed();
+                            .changed()
+                        });
                         let list = self.input.standard.modules();
                         egui::ComboBox::from_id_salt("mod_combo")
                             .width(66.0)
@@ -389,22 +341,24 @@ impl SplineApp {
                     });
                     ui.end_row();
 
-                    ui.label("齿数 z");
-                    changed |= ui
-                        .add(egui::DragValue::new(&mut self.input.z).range(6..=200))
-                        .changed();
+                    req_label(ui, "齿数 z", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(egui::DragValue::new(&mut self.input.z).range(6..=200))
+                            .changed()
+                    });
                     ui.end_row();
 
-                    ui.label("压力角 α (°)");
+                    req_label(ui, "压力角 α (°)", dark);
                     ui.horizontal(|ui| {
-                        changed |= ui
-                            .add(
+                        changed |= required_scope(ui, dark, |ui| {
+                            ui.add(
                                 egui::DragValue::new(&mut self.input.alpha_deg)
                                     .range(15.0..=50.0)
                                     .speed(0.5)
                                     .fixed_decimals(1),
                             )
-                            .changed();
+                            .changed()
+                        });
                         for &a in &[30.0, 37.5, 45.0] {
                             if ui.small_button(format!("{a}°")).clicked() {
                                 self.input.alpha_deg = a;
@@ -414,14 +368,16 @@ impl SplineApp {
                     });
                     ui.end_row();
 
-                    ui.label("齿根形式");
-                    ui.horizontal(|ui| {
-                        changed |= ui
-                            .radio_value(&mut self.input.root_form, RootForm::Flat, "平齿根")
-                            .changed();
-                        changed |= ui
-                            .radio_value(&mut self.input.root_form, RootForm::Fillet, "圆齿根")
-                            .changed();
+                    req_label(ui, "齿根形式", dark);
+                    required_scope(ui, dark, |ui| {
+                        ui.horizontal(|ui| {
+                            changed |= ui
+                                .radio_value(&mut self.input.root_form, RootForm::Flat, "平齿根")
+                                .changed();
+                            changed |= ui
+                                .radio_value(&mut self.input.root_form, RootForm::Fillet, "圆齿根")
+                                .changed();
+                        });
                     });
                     ui.end_row();
 
@@ -465,27 +421,30 @@ impl SplineApp {
                 .num_columns(2)
                 .spacing([10.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("公差等级 (4~7)");
-                    changed |= ui
-                        .add(egui::Slider::new(&mut self.input.tol_grade, 4..=7))
-                        .changed();
+                    req_label(ui, "公差等级 (4~7)", dark);
+                    changed |= required_scope(ui, dark, |ui| {
+                        ui.add(egui::Slider::new(&mut self.input.tol_grade, 4..=7))
+                            .changed()
+                    });
                     ui.end_row();
 
                     if self.input.standard != SplineStandard::Jaso {
-                        ui.label("外花键配合类别");
-                        egui::ComboBox::from_id_salt("ext_fit")
-                            .width(150.0)
-                            .selected_text(self.input.ext_fit.label())
-                            .show_ui(ui, |ui| {
-                                for &f in ExtFitClass::ALL {
-                                    if ui
-                                        .selectable_value(&mut self.input.ext_fit, f, f.label())
-                                        .changed()
-                                    {
-                                        changed = true;
+                        req_label(ui, "外花键配合类别", dark);
+                        required_scope(ui, dark, |ui| {
+                            egui::ComboBox::from_id_salt("ext_fit")
+                                .width(150.0)
+                                .selected_text(self.input.ext_fit.label())
+                                .show_ui(ui, |ui| {
+                                    for &f in ExtFitClass::ALL {
+                                        if ui
+                                            .selectable_value(&mut self.input.ext_fit, f, f.label())
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        });
                         ui.end_row();
                         if self.input.standard == SplineStandard::Gb3478_2008 {
                             ui.label("Fr 跳动等级 (B.1)");
@@ -505,20 +464,22 @@ impl SplineApp {
                             ui.end_row();
                         }
                     } else {
-                        ui.label("JASO 配合类别");
-                        egui::ComboBox::from_id_salt("jaso_fit")
-                            .width(136.0)
-                            .selected_text(self.input.jaso_fit.label())
-                            .show_ui(ui, |ui| {
-                                for &f in JasoFitClass::ALL {
-                                    if ui
-                                        .selectable_value(&mut self.input.jaso_fit, f, f.label())
-                                        .changed()
-                                    {
-                                        changed = true;
+                        req_label(ui, "JASO 配合类别", dark);
+                        required_scope(ui, dark, |ui| {
+                            egui::ComboBox::from_id_salt("jaso_fit")
+                                .width(136.0)
+                                .selected_text(self.input.jaso_fit.label())
+                                .show_ui(ui, |ui| {
+                                    for &f in JasoFitClass::ALL {
+                                        if ui
+                                            .selectable_value(&mut self.input.jaso_fit, f, f.label())
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
                                     }
-                                }
-                            });
+                                });
+                        });
                         ui.end_row();
                     }
                 });
@@ -673,43 +634,7 @@ impl SplineApp {
     }
 
     fn kpi_row(&self, ui: &mut egui::Ui, cards: &[(&str, String, String)]) {
-        if cards.is_empty() {
-            return;
-        }
-        let gap = 8.0_f32;
-        let avail = ui.available_width().max(240.0);
-        let min_card_w = 148.0_f32;
-        let max_cols = ((avail + gap) / (min_card_w + gap)).floor() as usize;
-        let cols = max_cols.max(1).min(cards.len());
-        let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(120.0);
-
-        for chunk in cards.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (title, value, sub) in chunk {
-                    self.kpi_card(ui, card_w, title, value, sub);
-                }
-            });
-            ui.add_space(gap);
-        }
-    }
-
-    fn kpi_card(&self, ui: &mut egui::Ui, width: f32, title: &str, value: &str, sub: &str) {
-        let inner_w = (width - 20.0).max(96.0);
-        egui::Frame::new()
-            .fill(self.card_fill())
-            .stroke(self.card_stroke())
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(egui::Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width(inner_w);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(title).size(11.5).color(self.muted_text()));
-                    ui.label(RichText::new(value).size(17.5).strong().color(self.accent()));
-                    ui.label(RichText::new(sub).size(11.0).color(self.muted_text()));
-                });
-            });
+        crate::ui_common::kpi_row(ui, Palette::new(self.dark_mode, self.accent()), cards);
     }
 
     fn draw_tab_geometry(&self, ui: &mut egui::Ui, res: &SplineResult) {
@@ -1080,6 +1005,34 @@ impl SplineApp {
         let accent = self.accent();
         let fill = self.card_fill();
         let stroke = self.card_stroke();
+        let p = Palette::new(self.dark_mode, accent);
+
+        section_box_styled(ui, accent, fill, stroke, "配合分析：内外花键公差带与理论配合间隙", |ui| {
+            let ext_code = if res.standard == SplineStandard::Jaso {
+                match self.input.jaso_fit {
+                    JasoFitClass::A => "a",
+                    JasoFitClass::B => "b",
+                    JasoFitClass::C => "c",
+                    JasoFitClass::D => "d",
+                }
+            } else {
+                self.input.ext_fit.short()
+            };
+            let fit = SplineFitDiagramData {
+                nominal: res.e_basic,
+                e_vmin: res.ev_min,
+                e_min: res.e_min,
+                e_max: res.e_max,
+                s_min: res.s_min,
+                s_max: res.s_max,
+                s_vmax: res.sv_max,
+                int_label: format!("内花键 {}H", self.input.tol_grade),
+                ext_label: format!("外花键 {}{}", self.input.tol_grade, ext_code),
+                act_name: "T".into(),
+                eff_name: "λ".into(),
+            };
+            draw_spline_fit_analysis(ui, p, &fit);
+        });
 
         section_box_styled(ui, accent, fill, stroke, "内外花键啮合截面简图（按真实比例）", |ui| {
             let desired = Vec2::new(ui.available_width().max(460.0), 430.0);
@@ -1226,18 +1179,7 @@ fn section_box_styled(
     title: &str,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).strong().size(13.5).color(accent));
-            ui.add_space(4.0);
-            body(ui);
-        });
-    ui.add_space(8.0);
+    section_box_raw(ui, fill.r() < 128, accent, fill, stroke, title, body);
 }
 
 fn badge(ui: &mut egui::Ui, label: &str, ok: bool) {
@@ -1278,12 +1220,25 @@ mod tests {
             app.input = p;
             app.recalculate();
             let res = app.last_result.clone().unwrap();
-            for tab in [Tab::Geometry, Tab::Measurement, Tab::Strength, Tab::Diagram, Tab::Report] {
+            for tab in [
+                Tab::AllScroll,
+                Tab::Geometry,
+                Tab::Measurement,
+                Tab::Strength,
+                Tab::Diagram,
+                Tab::Report,
+            ] {
                 app.active_tab = tab;
                 let mut raw = egui::RawInput::default();
                 raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 840.0)));
                 let out = ctx.run(raw, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| match app.active_tab {
+                        Tab::AllScroll => {
+                            app.draw_tab_geometry(ui, &res);
+                            let _ = app.draw_tab_measurement(ui, &res);
+                            app.draw_tab_strength(ui, &res);
+                            app.draw_tab_diagram(ui, &res);
+                        }
                         Tab::Geometry => app.draw_tab_geometry(ui, &res),
                         Tab::Measurement => { let _ = app.draw_tab_measurement(ui, &res); }
                         Tab::Strength => app.draw_tab_strength(ui, &res),

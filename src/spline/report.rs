@@ -1,38 +1,42 @@
 //! 渐开线花键计算报告 (TXT) 与表格 (CSV) 导出生成。
 
 use crate::spline::calc::{SplineInput, SplineResult};
+use crate::ui_common::{fmt_banner, fmt_divider, fmt_kv, fmt_row3};
 
 pub fn generate_text_report(input: &SplineInput, res: &SplineResult) -> String {
     let mut s = String::with_capacity(4096);
-    s.push_str("============================================================\n");
-    s.push_str("          渐开线花键几何、公差、量棒与强度计算报告\n");
-    s.push_str("============================================================\n\n");
+    const KV_W: usize = 28;
+    s.push_str(&fmt_banner("渐开线花键几何、公差、量棒与强度计算报告", 72));
 
     s.push_str("【一、基本参数与标记】\n");
-    s.push_str(&format!("  采用标准:         {}\n", res.standard.label()));
-    s.push_str(&format!("  花键副标记:       {}\n", res.designation_pair));
-    s.push_str(&format!("  内花键标记:       {}\n", res.designation_int));
-    s.push_str(&format!("  外花键标记:       {}\n", res.designation_ext));
+    s.push_str(&fmt_kv("采用标准:", KV_W, res.standard.label()));
+    s.push_str(&fmt_kv("花键副标记:", KV_W, &res.designation_pair));
+    s.push_str(&fmt_kv("内花键标记:", KV_W, &res.designation_int));
+    s.push_str(&fmt_kv("外花键标记:", KV_W, &res.designation_ext));
     if !input.int_drawing_no.trim().is_empty() || !input.ext_drawing_no.trim().is_empty() {
-        s.push_str(&format!(
-            "  图号 (内 / 外):   {} / {}\n",
-            input.int_drawing_no.trim(),
-            input.ext_drawing_no.trim()
+        s.push_str(&fmt_kv(
+            "图号 (内 / 外):",
+            KV_W,
+            &format!("{} / {}", input.int_drawing_no.trim(), input.ext_drawing_no.trim()),
         ));
     }
-    s.push_str(&format!("  模数 m:           {:.4} mm\n", res.m));
-    s.push_str(&format!("  齿数 z:           {}\n", res.z));
-    s.push_str(&format!("  压力角 α:         {:.2}°\n", res.alpha_deg));
-    s.push_str(&format!("  齿根形式:         {}\n", res.root_form.label()));
-    s.push_str(&format!("  变位系数 x:       {:+.4}\n", res.x));
-    s.push_str(&format!("  配合长度 L:       {:.2} mm\n", input.fit_length));
-    s.push_str(&format!("  分度圆直径 D:     {:.4} mm\n", res.d));
-    s.push_str(&format!("  基圆直径 Db:      {:.4} mm\n", res.db));
-    s.push_str(&format!("  分度圆齿距 p:     {:.4} mm\n\n", res.p));
+    s.push_str(&fmt_kv("模数 m:", KV_W, &format!("{:.4} mm", res.m)));
+    s.push_str(&fmt_kv("齿数 z:", KV_W, &format!("{}", res.z)));
+    s.push_str(&fmt_kv("压力角 α:", KV_W, &format!("{:.2}°", res.alpha_deg)));
+    s.push_str(&fmt_kv("齿根形式:", KV_W, res.root_form.label()));
+    s.push_str(&fmt_kv("变位系数 x:", KV_W, &format!("{:+.4}", res.x)));
+    s.push_str(&fmt_kv("配合长度 L:", KV_W, &format!("{:.2} mm", input.fit_length)));
+    s.push_str(&fmt_kv("分度圆直径 D:", KV_W, &format!("{:.4} mm", res.d)));
+    s.push_str(&fmt_kv("基圆直径 Db:", KV_W, &format!("{:.4} mm", res.db)));
+    s.push_str(&fmt_kv("分度圆齿距 p:", KV_W, &format!("{:.4} mm", res.p)));
+    s.push('\n');
 
     s.push_str("【二、内 / 外花键主要尺寸与公差 (mm)】\n");
-    s.push_str(&format!("  {:<24} {:>14} {:>14}\n", "尺寸项目", "内花键", "外花键"));
-    s.push_str("  ------------------------------------------------------\n");
+    const S_W1: usize = 30;
+    const S_W2: usize = 18;
+    const S_W3: usize = 18;
+    s.push_str(&fmt_row3("尺寸项目", S_W1, "内花键", S_W2, "外花键", S_W3));
+    s.push_str(&fmt_divider(S_W1 + 2 + S_W2 + 2 + S_W3));
     let rows: Vec<(&str, String, String)> = vec![
         ("大径 Dei / Dee", format!("{:.3} ~ {:.3}", res.dei, res.dei_max), format!("{:.3} ~ {:.3}", res.dee_min, res.dee)),
         ("小径 Dii / Die", format!("{:.3} ~ {:.3}", res.dii, res.dii_max), format!("{:.3} ~ {:.3}", res.die_min, res.die)),
@@ -49,47 +53,88 @@ pub fn generate_text_report(input: &SplineInput, res: &SplineResult) -> String {
         ("表 B.1 Fr 跳动公差 (µm)", format!("{}", res.fr_b1_um), format!("{}", res.fr_b1_um)),
     ];
     for (n, v1, v2) in rows {
-        s.push_str(&format!("  {:<24} {:>14} {:>14}\n", n, v1, v2));
+        s.push_str(&fmt_row3(n, S_W1, &v1, S_W2, &v2, S_W3));
     }
-    s.push_str(&format!(
-        "\n  齿隙参考: 最小作用齿隙 = {:+.1} µm | 最大实际齿隙 = {:+.1} µm | 含附加系数最小齿隙 = {:+.1} µm\n\n",
-        res.cv_min_um, res.cv_max_um, res.c_eff_min_um
-    ));
+    s.push('\n');
+    s.push_str(&fmt_kv("最小作用齿隙:", KV_W, &format!("{:+.1} µm", res.cv_min_um)));
+    s.push_str(&fmt_kv("最大实际齿隙:", KV_W, &format!("{:+.1} µm", res.cv_max_um)));
+    s.push_str(&fmt_kv("含附加系数最小齿隙:", KV_W, &format!("{:+.1} µm", res.c_eff_min_um)));
+    s.push('\n');
 
     s.push_str("【三、测量尺寸（量棒距与公法线）】\n");
-    s.push_str(&format!("  内花键量棒直径 d_re:   {:.3} mm (推荐 {:.3} mm)\n", res.pin_int, res.pin_int_rec));
-    s.push_str(&format!("  内花键棒间距 Mi:       基本 {:.4} | 最小 {:.4} | 最大 {:.4} mm\n", res.mi_basic, res.mi_min, res.mi_max));
-    s.push_str(&format!("  外花键量棒直径 d_re:   {:.3} mm (推荐 {:.3} mm)\n", res.pin_ext, res.pin_ext_rec));
-    s.push_str(&format!("  外花键跨棒距 Me:       基本 {:.4} | 最小 {:.4} | 最大 {:.4} mm\n", res.me_basic, res.me_min, res.me_max));
-    s.push_str(&format!("  外花键跨测齿数 k:      {}\n", res.k_span));
-    s.push_str(&format!("  外花键公法线 Wk:       基本 {:.4} | 最小 {:.4} | 最大 {:.4} mm\n", res.wk_basic, res.wk_min, res.wk_max));
+    s.push_str(&fmt_kv(
+        "内花键量棒直径 d_re:",
+        KV_W,
+        &format!("{:.3} mm (推荐 {:.3} mm)", res.pin_int, res.pin_int_rec),
+    ));
+    s.push_str(&fmt_kv(
+        "内花键棒间距 Mi:",
+        KV_W,
+        &format!("基本 {:.4} | 最小 {:.4} | 最大 {:.4} mm", res.mi_basic, res.mi_min, res.mi_max),
+    ));
+    s.push_str(&fmt_kv(
+        "外花键量棒直径 d_re:",
+        KV_W,
+        &format!("{:.3} mm (推荐 {:.3} mm)", res.pin_ext, res.pin_ext_rec),
+    ));
+    s.push_str(&fmt_kv(
+        "外花键跨棒距 Me:",
+        KV_W,
+        &format!("基本 {:.4} | 最小 {:.4} | 最大 {:.4} mm", res.me_basic, res.me_min, res.me_max),
+    ));
+    s.push_str(&fmt_kv("外花键跨测齿数 k:", KV_W, &format!("{}", res.k_span)));
+    s.push_str(&fmt_kv(
+        "外花键公法线 Wk:",
+        KV_W,
+        &format!("基本 {:.4} | 最小 {:.4} | 最大 {:.4} mm", res.wk_basic, res.wk_min, res.wk_max),
+    ));
 
     if let Some(row) = res.jaso_row {
         s.push_str("\n【JASO 原始数据库查表结果 (datahj.xdb)】\n");
-        s.push_str(&format!("  内花键棒间距偏差 Emm:  {}\n", row.emm));
-        s.push_str(&format!("  外花键跨棒距偏差 Em:   a={} | b={} | c={} | d={}\n", row.ema, row.emb, row.emc, row.emd));
-        s.push_str(&format!("  外花键公法线偏差 Ew:   a={} | b={} | c={} | d={}\n", row.ewa, row.ewb, row.ewc, row.ewd));
+        s.push_str(&fmt_kv("内花键棒间距偏差 Emm:", KV_W, row.emm));
+        s.push_str(&fmt_kv(
+            "外花键跨棒距偏差 Em:",
+            KV_W,
+            &format!("a={} | b={} | c={} | d={}", row.ema, row.emb, row.emc, row.emd),
+        ));
+        s.push_str(&fmt_kv(
+            "外花键公法线偏差 Ew:",
+            KV_W,
+            &format!("a={} | b={} | c={} | d={}", row.ewa, row.ewb, row.ewc, row.ewd),
+        ));
     }
 
     s.push_str("\n【四、花键承载能力与强度校核】\n");
     let st = &res.strength;
-    s.push_str(&format!("  扭矩 T / 功率 P / 转速 n: {:.2} N·m / {:.2} kW / {:.1} r/min\n", st.torque_nm, st.power_kw, st.speed_rpm));
-    s.push_str(&format!("  有效接触齿高 hw:          {:.3} mm\n", st.contact_height_mm));
-    s.push_str(&format!(
-        "  齿面挤压应力 σp / [σp]:   {:.2} / {:.2} MPa (SF={:.2}, {})\n",
-        st.crush_stress_mpa,
-        st.allow_crush_mpa,
-        st.crush_sf,
-        if st.crush_ok { "合格" } else { "超限" }
+    s.push_str(&fmt_kv(
+        "扭矩 T / 功率 P / 转速 n:",
+        KV_W,
+        &format!("{:.2} N·m / {:.2} kW / {:.1} r/min", st.torque_nm, st.power_kw, st.speed_rpm),
     ));
-    s.push_str(&format!(
-        "  齿根剪切应力 τ / [τ]:     {:.2} / {:.2} MPa (SF={:.2}, {})\n",
-        st.shear_stress_mpa,
-        st.allow_shear_mpa,
-        st.shear_sf,
-        if st.shear_ok { "合格" } else { "超限" }
+    s.push_str(&fmt_kv("有效接触齿高 hw:", KV_W, &format!("{:.3} mm", st.contact_height_mm)));
+    s.push_str(&fmt_kv(
+        "齿面挤压应力 σp / [σp]:",
+        KV_W,
+        &format!(
+            "{:.2} / {:.2} MPa (SF={:.2}, {})",
+            st.crush_stress_mpa,
+            st.allow_crush_mpa,
+            st.crush_sf,
+            if st.crush_ok { "合格" } else { "超限" }
+        ),
     ));
-    s.push_str(&format!("  轴心扭转切应力参考 τt:    {:.2} MPa\n", st.torsion_stress_mpa));
+    s.push_str(&fmt_kv(
+        "齿根剪切应力 τ / [τ]:",
+        KV_W,
+        &format!(
+            "{:.2} / {:.2} MPa (SF={:.2}, {})",
+            st.shear_stress_mpa,
+            st.allow_shear_mpa,
+            st.shear_sf,
+            if st.shear_ok { "合格" } else { "超限" }
+        ),
+    ));
+    s.push_str(&fmt_kv("轴心扭转切应力参考 τt:", KV_W, &format!("{:.2} MPa", st.torsion_stress_mpa)));
 
     if !res.warnings.is_empty() {
         s.push_str("\n【五、工程提示】\n");

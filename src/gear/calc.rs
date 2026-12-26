@@ -460,12 +460,24 @@ pub fn calc_wk(mn: f64, alpha_n: f64, alpha_t: f64, z: u32, x: f64, k: u32) -> f
     mn * alpha_n.cos() * (PI * (kf - 0.5) + zf * inv(alpha_t) + 2.0 * x * alpha_n.tan())
 }
 
-/// 计算推荐跨测齿数 k（法面当量齿数标准公式，使切点落在分度圆附近）
+/// 计算推荐跨测齿数 k（按齿高中心圆 r_y = d/2 + x·mn 精确中径公式，使切点位于渐开线中部）
 pub fn recommended_k(z: u32, alpha_n: f64, beta: f64, x: f64) -> u32 {
     let zf = z as f64;
-    let base_k = zf / (180.0 * beta.cos().powi(3)) * alpha_n.to_degrees() + 0.5;
-    let k_corr = base_k + 2.0 * x * alpha_n.tan() / PI;
-    let k_rounded = k_corr.round() as i32;
+    let cos_b = beta.cos();
+    let alpha_t = (alpha_n.tan() / cos_b).atan();
+    let beta_b = (beta.tan() * alpha_t.cos()).atan();
+    let cos_bb = beta_b.cos();
+    let denom = zf + 2.0 * x * cos_b;
+    let cos_aym = if denom > 1e-6 {
+        (zf * alpha_t.cos() / denom).clamp(1e-6, 0.999999)
+    } else {
+        alpha_t.cos()
+    };
+    let alpha_ym = cos_aym.acos();
+    let k_exact = (zf / PI) * (alpha_ym.tan() / (cos_bb * cos_bb) - inv(alpha_t))
+        - 2.0 * x * alpha_n.tan() / PI
+        + 0.5;
+    let k_rounded = k_exact.round() as i32;
     k_rounded.clamp(1, (z.saturating_sub(1)).max(1) as i32) as u32
 }
 

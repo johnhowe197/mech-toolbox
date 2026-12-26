@@ -9,8 +9,10 @@
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-use crate::gear::calc::{inv, inv_inv};
-use crate::gear::gb10095::{self, AccuracyInput, ToothThicknessCode, ToothToleranceCode};
+use crate::gear::calc::{inv, inv_inv, recommended_k};
+use crate::gear::gb10095::{
+    self, AccuracyInput, AccuracyStandard, ToothThicknessCode, ToothToleranceCode,
+};
 
 /// 常用标准量棒/量球直径序列 (mm)
 pub const STANDARD_PIN_DIAMETERS: &[f64] = &[
@@ -49,9 +51,9 @@ pub enum DeviationMode {
 impl DeviationMode {
     pub fn label(self) -> &'static str {
         match self {
-            DeviationMode::ByCode => "按偏差代号 + 等级",
-            DeviationMode::DirectMm => "直输 Ess/Esi (mm)",
-            DeviationMode::DirectUm => "直输 Ess/Esi (µm)",
+            DeviationMode::ByCode => "GB 10095-88 查表 (C~S 双代号)",
+            DeviationMode::DirectMm => "新国标/花键直输 Ess/Esi (mm)",
+            DeviationMode::DirectUm => "新国标/花键直输 Ess/Esi (µm)",
         }
     }
 }
@@ -84,9 +86,13 @@ pub struct SpanPinInput {
     pub direct_esi_mm: f64,
     pub direct_ess_um: f64,
     pub direct_esi_um: f64,
-    /// 公法线变动 Fw（可自定义，None 时按精度等级查表）
+    /// 径向跳动公差 Fr（可自定义，None 时按 GB 10095-88 表 2 查表）
+    pub custom_fr_um: Option<f64>,
+    /// 公法线变动 Fw（可自定义，None 时按 GB 10095-88 表 C1 查表）
     pub custom_fw_um: Option<f64>,
-    /// 参考中心距 a'（从齿轮模块带入时用于 ByCode 查算保持一致，None 时按 1.2*d 估算）
+    /// 公法线上下偏差是否计入 GB 10095-88 表 11 附注的径向跳动折算项 ±0.72·Fr·sin(αn)
+    pub include_fr_in_wk: bool,
+    /// 参考中心距 a'（从齿轮模块带入时用于记录，None 时按 1.2*d 估算）
     pub ref_center_dist: Option<f64>,
 
     // 实测反算（可选）
@@ -117,7 +123,9 @@ impl Default for SpanPinInput {
             direct_esi_mm: -0.120,
             direct_ess_um: -50.0,
             direct_esi_um: -120.0,
+            custom_fr_um: None,
             custom_fw_um: None,
+            include_fr_in_wk: true,
             ref_center_dist: None,
             measured_wk: None,
             measured_m: None,
@@ -152,11 +160,14 @@ pub struct SpanPinResult {
     pub df: f64,
     pub sn_basic: f64,
 
-    // 齿厚偏差 (mm 与 µm)
+    // 齿厚偏差与 GB 10095-88 查表基准 (mm 与 µm)
     pub ess_mm: f64,
     pub esi_mm: f64,
+    pub fpt_um: f64,
+    pub fr_um: f64,
     pub fw_um: f64,
     pub ts_um: f64,
+    pub include_fr_in_wk: bool,
 
     // 公法线结果 (mm)
     pub k: u32,
@@ -165,9 +176,13 @@ pub struct SpanPinResult {
     pub wk_min: f64,
     pub ews_mm: f64,
     pub ewi_mm: f64,
+    pub ews_geom_mm: f64,
+    pub ewi_geom_mm: f64,
     pub wk_prev: Option<f64>,
     pub wk_next: f64,
     pub wk_min_width: f64,
+    pub wk_contact_d: f64,
+    pub wk_contact_ok: bool,
 
     // 量棒距结果 (mm)
     pub pin_d_rec: f64,
@@ -281,10 +296,7 @@ fn invert_pin_span_to_sn(
 }
 
 fn recommend_k(z: u32, alpha_n: f64, beta: f64, x: f64) -> u32 {
-    let zf = z as f64;
-    let base = zf / (180.0 * beta.cos().powi(3)) * alpha_n.to_degrees() + 0.5;
-    let corr = base + 2.0 * x * alpha_n.tan() / PI;
-    (corr.round() as i32).clamp(1, (z.saturating_sub(1)).max(1) as i32) as u32
+    recommended_k(z, alpha_n, beta, x)
 }
 
 pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
@@ -330,7 +342,7 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     // 注：正变位 x>0 时，外齿轮齿厚增大、内齿轮/DIN 5480 内花键齿槽宽增大，均为 mn*(π/2 + 2x·tan αn)
     let sn_basic = mn * (0.5 * PI + 2.0 * input.x * alpha_n.tan());
 
-    // 获取齿厚/槽宽上下偏差 (mm) 与公法线变动 Fw (µm)
+    // 获取齿厚/槽宽上下偏差 (mm) 与 GB 10095-88 的 fpt / Fr / Fw (µm)
     let a_ref = input.ref_center_dist.filter(|&v| v > 0.0).unwrap_or(d * 1.2);
     let acc_res = gb10095::calculate_accuracy(
         mn,
@@ -341,15 +353,18 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
         d,
         input.b.max(10.0),
         &AccuracyInput {
-            grade_g1: input.tol_grade.clamp(3, 12),
-            grade_g2: input.ei_grade.clamp(3, 12),
-            grade_g3: input.tol_grade.clamp(3, 12),
-            grade_fa: input.tol_grade.clamp(3, 12),
+            standard: AccuracyStandard::Gb10095_1988,
+            grade_g1: input.tol_grade.clamp(1, 12),
+            grade_g2: input.ei_grade.clamp(1, 12),
+            grade_g3: input.tol_grade.clamp(1, 12),
+            grade_fa: input.tol_grade.clamp(1, 12),
             tooth_thickness_code: input.es_code,
             tooth_tol_code: input.ei_code,
             ..AccuracyInput::default()
         },
     );
+    let fpt_um = acc_res.g1.fpt_um;
+    let fr_um = input.custom_fr_um.unwrap_or(acc_res.g1.fr_um);
     let fw_um = input.custom_fw_um.unwrap_or(acc_res.g1.fw_um);
 
     let (raw_ess, raw_esi) = match input.dev_mode {
@@ -371,15 +386,32 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     };
     let ts_um = (ess_mm - esi_mm) * 1000.0;
 
+    let mut warnings = Vec::new();
+
     // 公法线（外齿轮为跨齿公法线，内齿轮为跨槽公法线参考）
     let k_auto = recommend_k(z, alpha_n, beta, input.x);
     let k = input.custom_k.unwrap_or(k_auto).clamp(1, z.saturating_sub(1).max(1));
     let wk_basic = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic);
-    let wk_1 = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + ess_mm);
-    let wk_2 = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + esi_mm);
-    let (wk_max, wk_min) = (wk_1.max(wk_2), wk_1.min(wk_2));
-    let ews_mm = wk_max - wk_basic;
-    let ewi_mm = wk_min - wk_basic;
+    let wk_geom_hi = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + ess_mm);
+    let wk_geom_lo = calc_wk_from_sn(mn, alpha_n, alpha_t, z, k, sn_basic + esi_mm);
+    let ews_geom_mm = wk_geom_hi - wk_basic;
+    let ewi_geom_mm = wk_geom_lo - wk_basic;
+
+    let fr_term_mm = if input.include_fr_in_wk {
+        0.72 * (fr_um / 1000.0) * alpha_n.sin()
+    } else {
+        0.0
+    };
+    let ews_mm = ews_geom_mm - fr_term_mm;
+    let ewi_mm = ewi_geom_mm + fr_term_mm;
+    let wk_max = wk_basic + ews_mm;
+    let wk_min = wk_basic + ewi_mm;
+    if input.include_fr_in_wk && ews_mm < ewi_mm - 1e-9 {
+        warnings.push(format!(
+            "齿厚公差 Ts={ts_um:.1} µm 过小，不足以容纳径向跳动折算量 1.44·Fr·sin αn={:.1} µm，导致公法线平均长度上下偏差倒挂，请放宽齿厚公差或提高第 I 组精度等级",
+            2.0 * fr_term_mm * 1000.0
+        ));
+    }
     let wk_prev = if k > 1 {
         Some(calc_wk_from_sn(mn, alpha_n, alpha_t, z, k - 1, sn_basic))
     } else {
@@ -394,6 +426,17 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
         sn_basic,
     );
     let wk_min_width = wk_basic * beta_b.sin() + 5.0;
+    let wk_contact_d = (db * db + (wk_basic * beta_b.cos()).powi(2)).sqrt();
+    let wk_contact_ok = if is_int {
+        wk_contact_d > da + 0.05 && wk_contact_d < df - 0.05
+    } else {
+        wk_contact_d > db + 0.05 && wk_contact_d < da - 0.05
+    };
+    if !wk_contact_ok {
+        warnings.push(format!(
+            "公法线接触切点圆 dcw={wk_contact_d:.3} mm 接近或超出有效渐开线区间，请调整跨测齿数 k（推荐 k={k_auto}）"
+        ));
+    }
 
     // 量棒距（精准两端重算）
     let pin_d_rec = if is_int {
@@ -413,7 +456,6 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
     let ems_mm = m_max - m_basic;
     let emi_mm = m_min - m_basic;
 
-    let mut warnings = Vec::new();
     let contact_ok = if is_int {
         contact_d > da + 0.05 && contact_d < df - 0.05
     } else {
@@ -491,17 +533,24 @@ pub fn calculate(input: &SpanPinInput) -> Result<SpanPinResult, String> {
         sn_basic,
         ess_mm,
         esi_mm,
+        fpt_um,
+        fr_um,
         fw_um,
         ts_um,
+        include_fr_in_wk: input.include_fr_in_wk,
         k,
         wk_basic,
         wk_max,
         wk_min,
         ews_mm,
         ewi_mm,
+        ews_geom_mm,
+        ewi_geom_mm,
         wk_prev,
         wk_next,
         wk_min_width,
+        wk_contact_d,
+        wk_contact_ok,
         pin_d_rec,
         pin_d,
         m_basic,
@@ -536,18 +585,104 @@ mod tests {
             dev_mode: DeviationMode::DirectMm,
             direct_ess_mm: -0.050,
             direct_esi_mm: -0.120,
+            include_fr_in_wk: false,
             ..Default::default()
         };
         let res = calculate(&input).unwrap();
         assert_eq!(res.k, 3);
         assert!((res.wk_basic - 30.6418).abs() < 1e-3);
-        // 公法线偏差应严格等于 Ess/Esi * cos(20°)
+        assert!(res.wk_contact_ok);
+        // 关闭跳动折算时，公法线偏差严格等于 Ess/Esi * cos(20°)
         let c = 20.0_f64.to_radians().cos();
         assert!((res.ews_mm - (-0.050 * c)).abs() < 1e-6);
         assert!((res.ewi_mm - (-0.120 * c)).abs() < 1e-6);
         assert!(res.m_max < res.m_basic); // 负齿厚偏差使跨棒距变小
         assert!(res.m_min < res.m_max);
         assert!(res.contact_ok);
+    }
+
+    #[test]
+    fn test_gb10095_88_bycode_8jl_matches_standard() {
+        // 对标案例：mn=8, z=76 (d=608), 8级 JL (GB 10095-88)
+        let input = SpanPinInput {
+            kind: GearKind::External,
+            mn: 8.0,
+            z: 76,
+            alpha_n_deg: 20.0,
+            beta_deg: 0.0,
+            x: 0.0,
+            b: 70.0,
+            dev_mode: DeviationMode::ByCode,
+            tol_grade: 8,
+            ei_grade: 8,
+            es_code: ToothThicknessCode::J,
+            ei_code: ToothToleranceCode::L,
+            include_fr_in_wk: true,
+            ..Default::default()
+        };
+        let res = calculate(&input).unwrap();
+        assert_eq!(res.k, 9);
+        assert!((res.wk_basic - 209.2600).abs() < 1e-3);
+        assert_eq!(res.fpt_um, 36.0);
+        assert_eq!(res.fr_um, 100.0);
+        assert_eq!(res.fw_um, 63.0);
+        assert!((res.ess_mm - (-0.360)).abs() < 1e-6);
+        assert!((res.esi_mm - (-0.576)).abs() < 1e-6);
+        // Ewms = -0.360*cos(20°) - 0.72*0.100*sin(20°) = -0.36291 mm
+        // Ewmi = -0.576*cos(20°) + 0.72*0.100*sin(20°) = -0.51664 mm
+        assert!((res.ews_mm - (-0.3629)).abs() < 1e-3);
+        assert!((res.ewi_mm - (-0.5166)).abs() < 1e-3);
+        assert!(res.wk_contact_ok);
+    }
+
+    #[test]
+    fn test_gb3478_spline_m10_z45_exact_span_and_pins() {
+        // 核验用户截图案例：m=10, z=45, 30°, 7H/h 平齿根
+        // 实际齿厚 Smax=15.556, Smin=15.369 (基本齿厚 15.7080), DRe=19.1, DRi=18.0
+        let s_basic = 10.0 * PI * 0.5;
+        let ext = SpanPinInput {
+            kind: GearKind::External,
+            mn: 10.0,
+            z: 45,
+            alpha_n_deg: 30.0,
+            beta_deg: 0.0,
+            x: 0.0,
+            ha_star: 0.5,
+            c_star: 0.25,
+            custom_pin_d: Some(19.1),
+            dev_mode: DeviationMode::DirectMm,
+            direct_ess_mm: 15.556 - s_basic,
+            direct_esi_mm: 15.369 - s_basic,
+            include_fr_in_wk: false,
+            ..Default::default()
+        };
+        let re = calculate(&ext).unwrap();
+        assert_eq!(re.k, 8);
+        assert!((re.wk_basic - 225.0000).abs() < 1e-3);
+        assert!((re.wk_min - 224.7064).abs() < 1e-3);
+        assert!((re.wk_max - 224.8684).abs() < 1e-3);
+        assert!((re.m_min - 478.9012).abs() < 1e-3);
+        assert!((re.m_max - 479.2054).abs() < 1e-3);
+
+        let intr = SpanPinInput {
+            kind: GearKind::Internal,
+            mn: 10.0,
+            z: 45,
+            alpha_n_deg: 30.0,
+            beta_deg: 0.0,
+            x: 0.0,
+            ha_star: 0.5,
+            c_star: 0.25,
+            custom_pin_d: Some(18.0),
+            dev_mode: DeviationMode::DirectMm,
+            direct_ess_mm: 16.047 - s_basic,
+            direct_esi_mm: 15.859 - s_basic,
+            include_fr_in_wk: false,
+            ..Default::default()
+        };
+        let ri = calculate(&intr).unwrap();
+        assert!((ri.m_min - 422.9310).abs() < 1e-3);
+        assert!((ri.m_max - 423.2776).abs() < 1e-3);
     }
 
     #[test]

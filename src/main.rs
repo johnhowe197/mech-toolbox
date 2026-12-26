@@ -6,6 +6,7 @@ mod gear;
 mod history;
 mod span_pin;
 mod spline;
+mod std_tables_ui;
 mod ui_common;
 
 use eframe::egui;

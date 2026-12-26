@@ -199,6 +199,11 @@ pub struct Din5480Input {
     pub custom_k: Option<u32>,
     pub custom_pin_d: Option<f64>,
     pub fit_length: f64,
+
+    // 配对件公差带（用于内外花键配合间隙与公差带对比图）
+    pub mate_tol_grade: u8,
+    pub mate_int_zone: DinIntZone,
+    pub mate_ext_zone: DinExtZone,
 }
 
 impl Default for Din5480Input {
@@ -222,8 +227,11 @@ impl Default for Din5480Input {
             manual_es_um: -28.0,
             manual_total_tol_um: 63.0,
             custom_k: None,
-            custom_pin_d: Some(6.0),
+            custom_pin_d: None,
             fit_length: 50.0,
+            mate_tol_grade: 9,
+            mate_int_zone: DinIntZone::H,
+            mate_ext_zone: DinExtZone::F,
         }
     }
 }
@@ -256,6 +264,9 @@ pub struct Din5480Result {
     pub h: f64,
     pub da: f64,
     pub df: f64,
+    pub df_theo: f64,   // 理论齿根圆 (hfP=0.55m，对应 DIN 5480-2 表 2~32 基准值)
+    pub adf_mm: f64,    // 齿根圆偏差 Adf2(内) / Adf1(外) (DIN 5480-1 表 5)
+    pub rho_f_mm: f64,  // 最小齿根圆角半径 ρFmin (切削 0.16m) 或冷轧圆角 ρF (0.54m)
     pub dff: f64,       // 渐开线终止圆参考 dFf1 max / dFf2 min (表 3)
     pub c_fp_mm: f64,   // 基本齿廓齿形裕度 cFP (表 3)
     pub cf_min_um: f64, // 最小齿形间隙 cFmin (表 4)
@@ -279,6 +290,12 @@ pub struct Din5480Result {
     pub s_or_e_max: f64,
     pub s_or_e_min: f64,
 
+    // 配对件表 6/7 公差带极限（当前为外花键 W 时表示配对内花键 N；反之亦然）
+    pub mate_zone_str: String,
+    pub mate_v_limit: f64,
+    pub mate_act_ref: f64,
+    pub mate_act_extreme: f64,
+
     // 测量尺寸（精确两端反渐开线重算）
     pub k: u32,
     pub wk_basic: f64,
@@ -290,6 +307,7 @@ pub struct Din5480Result {
     pub wk_next: f64,
 
     pub pin_d_rec: f64,
+    pub pin_d_is_official: bool,
     pub pin_d: f64,
     pub m_basic: f64,
     pub m_max: f64, // 内花键 M2max / 外花键 M1maxRef
@@ -299,6 +317,7 @@ pub struct Din5480Result {
     pub pin_center_d: f64,
     pub contact_d: f64,
     pub alpha_m_deg: f64,
+    pub a_star_m: f64, // DIN 5480-2 量棒距偏差系数 A*M1 / A*M2 (= dM/ds)
     pub contact_ok: bool,
 
     pub warnings: Vec<String>,
@@ -353,11 +372,15 @@ fn calc_pin(
     Ok((m_val, dm, am, dc))
 }
 
-fn recommend_k(z: u32, alpha_n: f64, beta: f64, x: f64) -> u32 {
+/// 按 DIN 5480-2 图 4b（量爪切点优先落在变位圆 dV = d + 2·x·m 附近）精确求推荐跨测齿数 k
+fn recommend_k(z: u32, m: f64, d: f64, db: f64, alpha_t: f64, beta: f64, x: f64, s_or_e_basic: f64) -> u32 {
     let zf = z as f64;
-    let base = zf / (180.0 * beta.cos().powi(3)) * alpha_n.to_degrees() + 0.5;
-    let corr = base + 2.0 * x * alpha_n.tan() / PI;
-    (corr.round() as i32).clamp(1, (z.saturating_sub(1)).max(1) as i32) as u32
+    let cos_b = beta.cos();
+    let d_v = (d + 2.0 * x * m).max(db * 1.01);
+    let cos_av = (db / d_v).clamp(0.05, 0.999_999);
+    let tan_av = (1.0 / (cos_av * cos_av) - 1.0).sqrt();
+    let k_ideal = 1.0 + (zf * (tan_av / (cos_b * cos_b) - inv(alpha_t)) - s_or_e_basic / m) / PI;
+    (k_ideal.round() as i32).clamp(1, (z.saturating_sub(1)).max(1) as i32) as u32
 }
 
 pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
@@ -418,6 +441,13 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         (ha, hf, d + 2.0 * ha, d - 2.0 * hf)
     };
     let h = (ha_star + hf_factor) * m;
+    let df_theo = if is_int {
+        d + 2.0 * (0.55 + x) * m
+    } else {
+        d - 2.0 * (0.55 - x) * m
+    };
+    let adf_mm = tables::calc_table5_adf_mm(is_int, input.process, d_ref, m);
+    let rho_f_mm = tables::calc_rho_f_mm(m, input.process);
     let c_fp_mm = input.process.cfp_factor() * m;
     let cf_min_um = tables::lookup_cf_min_um(d_ref, m);
     let fr_rec_um = tables::lookup_fr_um(d);
@@ -481,8 +511,27 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         (s_vmax, s_max, s_min, s_min, s_max)
     };
 
+    // 配对花键表 6/7 官方极限计算（用于内外花键配合间隙与公差带对比图）
+    let mate_grade = input.mate_tol_grade.clamp(5, 12);
+    let mate_tol_row = tables::lookup_tol_row(mate_grade, d_ref, m);
+    let (mate_zone_str, mate_v_limit, mate_act_ref, mate_act_extreme) = if is_int {
+        // 当前为内花键 N -> 配对件为外花键 W
+        let es_m = input.mate_ext_zone.table_row()[col] as f64;
+        let svmax = s_or_e_basic + es_m / 1000.0;
+        let smax = svmax - mate_tol_row.t_eff / 1000.0;
+        let smin = svmax - mate_tol_row.tg / 1000.0;
+        (format!("{mate_grade}{}", input.mate_ext_zone.code()), svmax, smax, smin)
+    } else {
+        // 当前为外花键 W -> 配对件为内花键 N
+        let ae_m = input.mate_int_zone.table_row()[col] as f64;
+        let evmin = s_or_e_basic + ae_m / 1000.0;
+        let emin = evmin + mate_tol_row.t_eff / 1000.0;
+        let emax = evmin + mate_tol_row.tg / 1000.0;
+        (format!("{mate_grade}{}", input.mate_int_zone.code()), evmin, emin, emax)
+    };
+
     // 公法线 Wk（按实际极限重算）
-    let k_auto = recommend_k(z, alpha_n, beta, x);
+    let k_auto = recommend_k(z, m, d, db, alpha_t, beta, x, s_or_e_basic);
     let k = input.custom_k.unwrap_or(k_auto).clamp(1, z.saturating_sub(1).max(1));
     let wk_basic = calc_wk(m, alpha_n, alpha_t, z, k, s_or_e_basic);
     let wk_max = calc_wk(m, alpha_n, alpha_t, z, k, s_or_e_max);
@@ -497,11 +546,8 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
     let wk_next = calc_wk(m, alpha_n, alpha_t, z, (k + 1).min(z.saturating_sub(1).max(1)), s_or_e_basic);
 
     // 跨棒距 M1 / 棒间距 M2（按表 6 实际基准极限与另一极限精确重算！）
-    let pin_d_rec = if is_int {
-        (1.75 * m * 100.0).round() / 100.0 // DIN 5480 常见如 m=3 -> 5.25
-    } else {
-        (2.0 * m * 100.0).round() / 100.0 // DIN 5480 常见如 m=3 -> 6.00
-    };
+    let (pin_d_rec, pin_d_is_official) =
+        crate::din5480::part2_pins::lookup_official_pin_d(is_int, m, d_ref, z);
     let pin_d = input.custom_pin_d.filter(|&v| v > 0.0).unwrap_or(pin_d_rec);
     let (m_basic, pin_center_d, am, contact_d) =
         calc_pin(m, alpha_t, beta, beta_b, z, s_or_e_basic, pin_d, is_int)?;
@@ -510,6 +556,12 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
     let (m_max, m_min) = (m_a.max(m_b), m_a.min(m_b));
     let ems_mm = m_max - m_basic;
     let emi_mm = m_min - m_basic;
+    let odd_cos = if z % 2 == 0 {
+        1.0
+    } else {
+        (PI / (2.0 * zf)).cos()
+    };
+    let a_star_m = (alpha_t.cos() / am.sin()) * odd_cos / cos_b;
 
     let contact_ok = if is_int {
         contact_d > da + 0.05 && contact_d < df - 0.05
@@ -552,6 +604,9 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         h,
         da,
         df,
+        df_theo,
+        adf_mm,
+        rho_f_mm,
         dff,
         c_fp_mm,
         cf_min_um,
@@ -571,6 +626,10 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         act_extreme,
         s_or_e_max,
         s_or_e_min,
+        mate_zone_str,
+        mate_v_limit,
+        mate_act_ref,
+        mate_act_extreme,
         k,
         wk_basic,
         wk_max,
@@ -580,6 +639,7 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         wk_prev,
         wk_next,
         pin_d_rec,
+        pin_d_is_official,
         pin_d,
         m_basic,
         m_max,
@@ -589,6 +649,7 @@ pub fn calculate(input: &Din5480Input) -> Result<Din5480Result, String> {
         pin_center_d,
         contact_d,
         alpha_m_deg: am.to_degrees(),
+        a_star_m,
         contact_ok,
         warnings,
     })
@@ -658,10 +719,90 @@ mod tests {
         assert!((res.v_limit - 6.271).abs() < 0.001, "evmin={}", res.v_limit);
         assert!((res.act_ref - 6.305).abs() < 0.001, "emin={}", res.act_ref);
         assert!((res.act_extreme - 6.361).abs() < 0.001, "emax={}", res.act_extreme);
-        // 严格按同表 emin=6.3052 / emax=6.3612 精确计算棒间距：
-        // M2(emin)=109.1687, M2(emax)=109.2645 (注：PDF 图 6 印 M2minRef=109.126 反推 e=6.280，与同表 emin=6.305 不符)
+        // 官方第 19 页图 6 标注 M2minRef=(109.169), M2max=109.265，与精确反渐开线重算完全吻合
         assert!((res.m_min - 109.1687).abs() < 0.002, "M2min={}", res.m_min);
         assert!((res.m_max - 109.2645).abs() < 0.003, "M2max={}", res.m_max);
+        assert!((res.df_theo - 120.0).abs() < 1e-4);
+        assert!((res.adf_mm - 0.7557).abs() < 0.005, "Adf2={}", res.adf_mm);
+        assert!((res.a_star_m - 1.72).abs() < 0.02, "A*M2={}", res.a_star_m);
+    }
+
+    #[test]
+    fn test_din5480_2_official_tables_spot_check() {
+        // 对照 DIN 5480-2:2005-11 官方表 2~33 跨 5 档模数逐项核验：
+        // (m, dB, z, da1, df1_theo, adf1, dFf1, da2, df2_theo, adf2, dFf2, dm1, m1, am1, dm2, m2, am2, k, wk)
+        let cases: &[(f64, f64, u32, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, u32, f64)] = &[
+            (0.5,  6.0,   10, 5.9,   4.90,  -0.41, 4.95,  5.0,   6.0,   0.19, 5.95,  1.25, 7.511,   1.20, 1.0,  3.797,   2.01, 3, 3.859),
+            (2.0,  45.0,  21, 44.6,  40.60, -0.83, 40.93, 41.0,  45.0,  0.52, 44.67, 4.0,  48.938,  1.46, 3.5,  37.603,  1.84, 4, 21.400),
+            (3.0,  120.0, 38, 119.4, 113.4, -1.15, 113.91,114.0, 120.0, 0.76, 119.49,6.0,  126.095, 1.52, 5.25, 109.110, 1.72, 7, 59.710),
+            (5.0,  100.0, 18, 99.0,  89.0,  -1.55, 89.91, 90.0,  100.0, 1.16, 99.09, 11.0, 112.200, 1.36, 9.0,  81.103,  1.73, 4, 54.052),
+            (10.0, 200.0, 18, 198.0, 178.0, -2.62, 179.90,180.0, 200.0, 2.17, 198.10,22.0, 224.401, 1.36, 18.0, 162.207, 1.73, 4, 108.103),
+        ];
+        for &(m, db, z, da1, df1, adf1, dff1, da2, df2, adf2, dff2, dm1, m1, am1, dm2, m2, am2, k, wk) in cases {
+            let ext = calculate(&Din5480Input {
+                part_type: DinPartType::External,
+                process: DinProcess::Hob,
+                m,
+                z,
+                d_ref: db,
+                custom_pin_d: None,
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(ext.pin_d_is_official && (ext.pin_d - dm1).abs() < 1e-6, "m={m} DM1={}", ext.pin_d);
+            assert!((ext.da - da1).abs() < 0.01, "m={m} da1={}", ext.da);
+            assert!((ext.df_theo - df1).abs() < 0.01, "m={m} df1_theo={}", ext.df_theo);
+            assert!((ext.adf_mm - adf1).abs() < 0.01, "m={m} adf1={}", ext.adf_mm);
+            assert!((ext.dff - dff1).abs() < 0.01, "m={m} dFf1={}", ext.dff);
+            assert!((ext.m_basic - m1).abs() < 0.002, "m={m} M1={}", ext.m_basic);
+            assert!((ext.a_star_m - am1).abs() < 0.015, "m={m} A*M1={}", ext.a_star_m);
+            assert_eq!(ext.k, k, "m={m} k");
+            assert!((ext.wk_basic - wk).abs() < 0.002, "m={m} Wk={}", ext.wk_basic);
+
+            let int = calculate(&Din5480Input {
+                part_type: DinPartType::Internal,
+                process: DinProcess::Broach,
+                m,
+                z,
+                d_ref: db,
+                custom_pin_d: None,
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(int.pin_d_is_official && (int.pin_d - dm2).abs() < 1e-6, "m={m} DM2={}", int.pin_d);
+            assert!((int.da - da2).abs() < 0.01, "m={m} da2={}", int.da);
+            assert!((int.df_theo - df2).abs() < 0.01, "m={m} df2_theo={}", int.df_theo);
+            assert!((int.adf_mm - adf2).abs() < 0.01, "m={m} adf2={}", int.adf_mm);
+            assert!((int.dff - dff2).abs() < 0.01, "m={m} dFf2={}", int.dff);
+            assert!((int.m_basic - m2).abs() < 0.002, "m={m} M2={}", int.m_basic);
+            assert!((int.a_star_m - am2).abs() < 0.015, "m={m} A*M2={}", int.a_star_m);
+        }
+    }
+
+    #[test]
+    fn test_din5480_2_all_721_official_specs_compute_cleanly() {
+        let specs = crate::din5480::part2_pins::DIN5480_2_SPECS;
+        assert_eq!(specs.len(), 721);
+        for &(m100, db, z, dm2_100, dm1_100) in specs {
+            let m = m100 as f64 / 100.0;
+            for (part, dm_exp) in [
+                (DinPartType::External, dm1_100 as f64 / 100.0),
+                (DinPartType::Internal, dm2_100 as f64 / 100.0),
+            ] {
+                let r = calculate(&Din5480Input {
+                    part_type: part,
+                    m,
+                    z: z as u32,
+                    d_ref: db as f64,
+                    custom_pin_d: None,
+                    ..Default::default()
+                })
+                .unwrap_or_else(|e| panic!("failed {part:?} m={m} dB={db} z={z}: {e}"));
+                assert!(r.pin_d_is_official);
+                assert!((r.pin_d - dm_exp).abs() < 1e-6);
+                assert!(r.m_basic.is_finite() && r.a_star_m.is_finite() && r.wk_basic.is_finite());
+            }
+        }
     }
 
     #[test]

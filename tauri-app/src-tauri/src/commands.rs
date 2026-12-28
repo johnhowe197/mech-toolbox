@@ -1,6 +1,7 @@
 //! Tauri v2 前后端 IPC 命令：封装全部经过 37 项单测验证的纯 Rust 工程计算内核。
 
 use serde::Serialize;
+use tauri::Emitter;
 
 use crate::din5480::calc::{self as din_calc, Din5480Input, Din5480Result, DinPartType};
 use crate::din5480::part2_pins::DIN5480_2_SPECS;
@@ -27,7 +28,9 @@ use crate::spline::gb3478_2008::{
     TABLE22_FBETA_UM, TABLE23_ESV_UM, TABLE24_RADIAL_DEV_UM, TABLE25_IT_UM, TABLE_B1_FR_UM,
 };
 use crate::spline::report as spline_report;
-use crate::updater::{self, UpdateCheckResponse, UpdateState, CURRENT_VERSION};
+use crate::updater::{
+    self, ApplyUpdateResult, UpdateCheckResponse, UpdateState, CURRENT_VERSION,
+};
 
 #[derive(Serialize)]
 pub struct InitialStateResponse {
@@ -411,6 +414,30 @@ pub async fn check_for_update() -> Result<UpdateCheckResponse, String> {
     tauri::async_runtime::spawn_blocking(updater::check_for_update_blocking)
         .await
         .map_err(|e| format!("检查更新任务异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn download_and_apply_update(
+    app: tauri::AppHandle,
+    info: UpdateCheckResponse,
+) -> Result<ApplyUpdateResult, String> {
+    let app_for_emit = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        updater::download_and_apply_blocking(&info, |ev| {
+            let _ = app_for_emit.emit("update-progress", &ev);
+        })
+    })
+    .await
+    .map_err(|e| format!("升级任务异常: {e}"))??;
+
+    if res.mode == "restarted" {
+        let app_to_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            app_to_exit.exit(0);
+        });
+    }
+    Ok(res)
 }
 
 #[tauri::command]

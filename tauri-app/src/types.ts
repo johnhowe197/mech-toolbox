@@ -622,9 +622,26 @@ export interface UpdateCheckResponse {
   notes: string;
   release_page: string;
   download_url: string;
+  fallback_url: string | null;
   asset_filename: string;
   asset_size: number;
+  asset_sha256: string;
+  can_self_replace: boolean;
   auto_check: boolean;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "verifying" | "applying" | "done" | "error";
+  downloaded: number;
+  total: number;
+  percent: number;
+  message: string;
+}
+
+export interface ApplyUpdateResult {
+  mode: "restarted" | "downloaded_manual";
+  target_path: string;
+  message: string;
 }
 
 export interface DinPart2RowDto {

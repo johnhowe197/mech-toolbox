@@ -23,6 +23,7 @@ fn main() {
             commands::save_history_entry,
             commands::update_history_store,
             commands::check_for_update,
+            commands::download_and_apply_update,
             commands::set_update_preferences,
             commands::open_external_url,
         ])

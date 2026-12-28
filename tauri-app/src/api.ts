@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AccuracyInput,
+  ApplyUpdateResult,
   Din5480CalcResponse,
   Din5480Input,
   DinPart2RowDto,
@@ -38,6 +39,8 @@ export const api = {
   updateHistoryStore: (store: StoreData) =>
     invoke<void>("update_history_store", { store }),
   checkForUpdate: () => invoke<UpdateCheckResponse>("check_for_update"),
+  downloadAndApplyUpdate: (info: UpdateCheckResponse) =>
+    invoke<ApplyUpdateResult>("download_and_apply_update", { info }),
   setUpdatePreferences: (opts: {
     autoCheck?: boolean;
     skippedVersion?: string;

@@ -62,7 +62,7 @@ export default function App() {
 
   const [store, setStore] = useState<StoreData>({ auto_restore: true, last_session: null, entries: [] });
   const [storePath, setStorePath] = useState("");
-  const [appVersion, setAppVersion] = useState("2.1.0");
+  const [appVersion, setAppVersion] = useState("2.1.1");
   const [updateAutoCheck, setUpdateAutoCheck] = useState(true);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateChecking, setUpdateChecking] = useState(false);

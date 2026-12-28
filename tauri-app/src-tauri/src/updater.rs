@@ -6,8 +6,10 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use native_tls::TlsConnector;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
@@ -217,7 +219,9 @@ pub fn check_for_update_blocking() -> Result<UpdateCheckResponse, String> {
         return Err(format!("无效的更新清单地址: {url}"));
     }
 
+    let tls = TlsConnector::new().map_err(|e| format!("初始化系统 TLS 失败: {e}"))?;
     let agent = ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(tls))
         .timeout_connect(Duration::from_secs(6))
         .timeout_read(Duration::from_secs(12))
         .user_agent(&format!("{APP_ID}/{CURRENT_VERSION}"))
@@ -339,5 +343,13 @@ mod tests {
         let mut bad_url = sample_manifest("2.1.0");
         bad_url.assets.windows_x64.as_mut().unwrap().url = "http://evil.example/a.exe".to_string();
         assert!(validate_manifest(&bad_url, false).is_err());
+    }
+
+    #[test]
+    #[ignore = "live HTTPS smoke test against johnhowe.online"]
+    fn live_https_manifest_fetch_succeeds() {
+        let res = check_for_update_blocking().expect("live HTTPS request must succeed");
+        assert!(!res.latest_version.is_empty());
+        assert!(res.download_url.starts_with("https://"));
     }
 }

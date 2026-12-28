@@ -1882,8 +1882,9 @@ dependencies = [
 
 [[package]]
 name = "mech-toolbox-tauri"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
+ "native-tls",
  "rfd",
  "semver",
  "serde",

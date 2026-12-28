@@ -283,10 +283,144 @@ export function SplineFitAnalysis({ data, dark }: { data: SplineFitData; dark: b
   );
 }
 
-/** 齿轮副啮合真实比例矢量图（支持外啮合与内啮合） */
+function invAngle(alpha: number): number {
+  return Math.tan(alpha) - alpha;
+}
+
+/** 生成外齿轮真实渐开线齿廓 SVG 路径（phaseRad 为第 0 个齿中心线角度） */
+function buildExternalGearPath(
+  cx: number,
+  cy: number,
+  z: number,
+  ra: number,
+  rd: number,
+  rb: number,
+  rf: number,
+  x: number,
+  phaseRad: number,
+  scale: number
+): string {
+  const teeth = Math.max(5, Math.round(z));
+  const cosAt = Math.min(0.9995, Math.max(0.15, rb / Math.max(rd, 1e-6)));
+  const alphaT = Math.acos(cosAt);
+  const invAt = invAngle(alphaT);
+  const pitchStep = (Math.PI * 2) / teeth;
+  const halfPitch = Math.max(
+    pitchStep * 0.14,
+    Math.min(pitchStep * 0.38, Math.PI / (2 * teeth) + (2 * x * Math.tan(alphaT)) / teeth)
+  );
+
+  const rStart = Math.max(rf, rb);
+  const rTip = Math.max(ra, rStart + 1e-4);
+  const steps = teeth > 75 ? 3 : 5;
+
+  const thetaAt = (r: number) => {
+    const c = Math.min(1, Math.max(-1, rb / Math.max(r, rb)));
+    const invR = invAngle(Math.acos(c));
+    return Math.max(0.0005, halfPitch + invAt - invR);
+  };
+
+  const thetaBase = thetaAt(rStart);
+  const pts: string[] = [];
+  const pushPt = (r: number, ang: number) => {
+    const px = cx + Math.cos(ang) * r * scale;
+    const py = cy + Math.sin(ang) * r * scale;
+    pts.push(`${pts.length === 0 ? "M" : "L"}${px.toFixed(2)},${py.toFixed(2)}`);
+  };
+
+  for (let i = 0; i < teeth; i++) {
+    const center = phaseRad + i * pitchStep;
+    const rootHalf = Math.min(pitchStep * 0.44, thetaBase + (rf < rb ? 0.015 * pitchStep : 0));
+
+    // 齿根圆过渡起点
+    pushPt(rf, center - rootHalf);
+    if (rf < rb) {
+      pushPt(rb, center - thetaBase);
+    }
+    // 左侧渐开线齿廓（由基圆/齿根圆到齿顶圆）
+    for (let s = 1; s <= steps; s++) {
+      const r = rStart + ((rTip - rStart) * s) / steps;
+      pushPt(r, center - thetaAt(r));
+    }
+    // 右侧渐开线齿廓（由齿顶圆回落到基圆/齿根圆）
+    for (let s = steps; s >= 1; s--) {
+      const r = rStart + ((rTip - rStart) * s) / steps;
+      pushPt(r, center + thetaAt(r));
+    }
+    if (rf < rb) {
+      pushPt(rb, center + thetaBase);
+    }
+    pushPt(rf, center + rootHalf);
+  }
+  pts.push("Z");
+  return pts.join(" ");
+}
+
+/** 生成内齿轮真实渐开线齿圈 SVG 路径（phaseRad 为第 0 个齿槽中心线角度，采用 evenodd 填充） */
+function buildInternalGearPath(
+  cx: number,
+  cy: number,
+  z: number,
+  ra: number,
+  rd: number,
+  rb: number,
+  rf: number,
+  x: number,
+  phaseRad: number,
+  scale: number
+): string {
+  const teeth = Math.max(12, Math.round(z));
+  const cosAt = Math.min(0.9995, Math.max(0.15, rb / Math.max(rd, 1e-6)));
+  const alphaT = Math.acos(cosAt);
+  const invAt = invAngle(alphaT);
+  const pitchStep = (Math.PI * 2) / teeth;
+  const halfSpacePitch = Math.max(
+    pitchStep * 0.16,
+    Math.min(pitchStep * 0.38, Math.PI / (2 * teeth) + (2 * x * Math.tan(alphaT)) / teeth)
+  );
+
+  const rTip = Math.max(ra, rb * 1.001);
+  const rRoot = Math.max(rf, rTip + 1e-4);
+  const rRim = rRoot + Math.max((rRoot - rTip) * 0.75, rRoot * 0.06);
+  const steps = teeth > 75 ? 3 : 5;
+
+  const phiAt = (r: number) => {
+    const c = Math.min(1, Math.max(-1, rb / Math.max(r, rb)));
+    const invR = invAngle(Math.acos(c));
+    return Math.max(0.0005, halfSpacePitch - invAt + invR);
+  };
+
+  // 外缘圆（顺时针）
+  const rimR = rRim * scale;
+  const outer = `M${(cx - rimR).toFixed(2)},${cy.toFixed(2)} A${rimR.toFixed(2)},${rimR.toFixed(2)} 0 1,1 ${(cx + rimR).toFixed(2)},${cy.toFixed(2)} A${rimR.toFixed(2)},${rimR.toFixed(2)} 0 1,1 ${(cx - rimR).toFixed(2)},${cy.toFixed(2)} Z`;
+
+  // 内齿廓（逆时针，绕每个齿槽中心展开）
+  const pts: string[] = [];
+  const pushPt = (r: number, ang: number) => {
+    const px = cx + Math.cos(ang) * r * scale;
+    const py = cy + Math.sin(ang) * r * scale;
+    pts.push(`${pts.length === 0 ? "M" : "L"}${px.toFixed(2)},${py.toFixed(2)}`);
+  };
+
+  for (let i = 0; i < teeth; i++) {
+    const spaceCenter = phaseRad + i * pitchStep;
+    for (let s = 0; s <= steps; s++) {
+      const r = rTip + ((rRoot - rTip) * s) / steps;
+      pushPt(r, spaceCenter - phiAt(r));
+    }
+    for (let s = steps; s >= 0; s--) {
+      const r = rTip + ((rRoot - rTip) * s) / steps;
+      pushPt(r, spaceCenter + phiAt(r));
+    }
+  }
+  pts.push("Z");
+  return `${outer} ${pts.join(" ")}`;
+}
+
+/** 齿轮副啮合真实渐开线齿形矢量图（支持外啮合与内啮合） */
 export function GearMeshDiagram({ res, dark }: { res: GearResult; dark: boolean }) {
-  const W = 640;
-  const H = 310;
+  const W = 680;
+  const H = 360;
   const isInt = res.mesh_type === "Internal";
   const r1a = res.g1.da * 0.5;
   const r1d = res.g1.d * 0.5;
@@ -296,50 +430,87 @@ export function GearMeshDiagram({ res, dark }: { res: GearResult; dark: boolean 
   const r2d = res.g2.d * 0.5;
   const r2f = res.g2.df * 0.5;
   const r2b = res.g2.db * 0.5;
+  const r2Rim = isInt ? r2f + Math.max((r2f - r2a) * 0.75, r2f * 0.06) : r2a;
   const a = res.a_prime;
 
-  const xMin = isInt ? -r2f : -r1a;
-  const xMax = isInt ? r2f : a + r2a;
-  const yMax = Math.max(r1a, r2a, r2f);
+  // 外啮合：O1 在左，O2 在右；内啮合：O2 在左，O1 在右（偏心于 O2 内部右侧，节点 P 在 O1 右侧）
+  const xMin = isInt ? -a - r2Rim : -r1a;
+  const xMax = isInt ? -a + r2Rim : a + r2a;
+  const yMax = Math.max(r1a, r2Rim);
   const spanX = Math.max(xMax - xMin, 10);
   const spanY = Math.max(2 * yMax, 10);
-  const scale = Math.min((W - 80) / spanX, (H - 70) / spanY);
+  const topPad = 36;
+  const bottomPad = 48;
+  const scale = Math.min((W - 64) / spanX, (H - topPad - bottomPad) / spanY);
 
   const cxMid = 0.5 * (xMin + xMax);
   const ox = W * 0.5 - cxMid * scale;
-  const oy = H * 0.5 + 4;
+  const oy = topPad + (H - topPad - bottomPad) * 0.5;
 
   const c1x = ox;
   const c2x = isInt ? ox - a * scale : ox + a * scale;
-  const pX = ox + res.g1.dw * 0.5 * scale * (isInt ? -1 : 1);
+  const pX = ox + res.g1.dw * 0.5 * scale;
+
+  // 精确啮合相位：
+  // 外啮合：小齿轮第 0 齿对准角度 0（朝右指节点 P）；大齿轮齿槽对准角度 π（朝左迎节点 P），即齿中心偏移 π + π/z2
+  // 内啮合：小齿轮第 0 齿对准角度 0（朝右指节点 P）；内齿轮第 0 齿槽对准角度 0（在右侧与小齿轮啮合）
+  const g1Path = buildExternalGearPath(c1x, oy, res.g1.z, r1a, r1d, r1b, r1f, res.g1.x, 0, scale);
+  const g2Path = isInt
+    ? buildInternalGearPath(c2x, oy, res.g2.z, r2a, r2d, r2b, r2f, res.g2.x, 0, scale)
+    : buildExternalGearPath(
+        c2x,
+        oy,
+        res.g2.z,
+        r2a,
+        r2d,
+        r2b,
+        r2f,
+        res.g2.x,
+        Math.PI + Math.PI / Math.max(res.g2.z, 5),
+        scale
+      );
 
   const bg = dark ? "#0f172a" : "#fcfdff";
   const c1 = dark ? "#60a5fa" : "#2563eb";
   const c2 = dark ? "#34d399" : "#0d9488";
   const cMuted = dark ? "#475569" : "#94a3b8";
   const cText = dark ? "#e2e8f0" : "#1e293b";
+  const dimY = H - 16;
 
   return (
-    <div className="rounded-lg border border-[var(--border-hairline)] overflow-hidden">
+    <div className="rounded-lg border border-[var(--border-hairline)] overflow-hidden bg-[var(--bg-surface)]">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block select-none" style={{ background: bg }}>
         {/* 中心连线 */}
-        <line x1={24} y1={oy} x2={W - 24} y2={oy} stroke={cMuted} strokeWidth="1" strokeDasharray="6 4" />
+        <line x1={20} y1={oy} x2={W - 20} y2={oy} stroke={cMuted} strokeWidth="1" strokeDasharray="6 4" />
 
-        {/* 大齿轮 2 */}
-        <circle cx={c2x} cy={oy} r={r2f * scale} fill="none" stroke={c2} strokeOpacity="0.35" strokeWidth="1" strokeDasharray="3 3" />
+        {/* 大齿轮 2（真实渐开线齿廓） */}
+        <path
+          d={g2Path}
+          fill={c2}
+          fillOpacity={dark ? "0.14" : "0.11"}
+          fillRule={isInt ? "evenodd" : "nonzero"}
+          stroke={c2}
+          strokeWidth="1.35"
+          strokeLinejoin="round"
+        />
         <circle cx={c2x} cy={oy} r={r2b * scale} fill="none" stroke={cMuted} strokeOpacity="0.45" strokeWidth="0.9" strokeDasharray="2 3" />
-        <circle cx={c2x} cy={oy} r={r2d * scale} fill="none" stroke={c2} strokeWidth="1.6" strokeDasharray="7 3" />
-        <circle cx={c2x} cy={oy} r={r2a * scale} fill={c2} fillOpacity="0.06" stroke={c2} strokeWidth="1.8" />
+        <circle cx={c2x} cy={oy} r={r2d * scale} fill="none" stroke={c2} strokeOpacity="0.7" strokeWidth="1.15" strokeDasharray="6 3" />
         <circle cx={c2x} cy={oy} r="3.5" fill={c2} />
         <text x={c2x} y={oy - 10} textAnchor="middle" fill={c2} fontSize="11.5" fontWeight="600">
           O2 (z2={res.g2.z})
         </text>
 
-        {/* 小齿轮 1 */}
-        <circle cx={c1x} cy={oy} r={r1f * scale} fill="none" stroke={c1} strokeOpacity="0.38" strokeWidth="1" strokeDasharray="3 3" />
+        {/* 小齿轮 1（真实渐开线齿廓） */}
+        <path
+          d={g1Path}
+          fill={c1}
+          fillOpacity={dark ? "0.18" : "0.14"}
+          stroke={c1}
+          strokeWidth="1.35"
+          strokeLinejoin="round"
+        />
         <circle cx={c1x} cy={oy} r={r1b * scale} fill="none" stroke={cMuted} strokeOpacity="0.45" strokeWidth="0.9" strokeDasharray="2 3" />
-        <circle cx={c1x} cy={oy} r={r1d * scale} fill="none" stroke={c1} strokeWidth="1.6" strokeDasharray="7 3" />
-        <circle cx={c1x} cy={oy} r={r1a * scale} fill={c1} fillOpacity="0.09" stroke={c1} strokeWidth="1.8" />
+        <circle cx={c1x} cy={oy} r={r1d * scale} fill="none" stroke={c1} strokeOpacity="0.7" strokeWidth="1.15" strokeDasharray="6 3" />
         <circle cx={c1x} cy={oy} r="3.5" fill={c1} />
         <text x={c1x} y={oy - 10} textAnchor="middle" fill={c1} fontSize="11.5" fontWeight="600">
           O1 (z1={res.g1.z})
@@ -351,22 +522,30 @@ export function GearMeshDiagram({ res, dark }: { res: GearResult; dark: boolean 
           节点 P
         </text>
 
-        {/* 中心距标注 */}
-        <line x1={c1x} y1={H - 22} x2={c2x} y2={H - 22} stroke={cText} strokeWidth="1.2" />
-        <line x1={c1x} y1={H - 27} x2={c1x} y2={H - 17} stroke={cText} strokeWidth="1.2" />
-        <line x1={c2x} y1={H - 27} x2={c2x} y2={H - 17} stroke={cText} strokeWidth="1.2" />
-        <text x={0.5 * (c1x + c2x)} y={H - 27} textAnchor="middle" fill={cText} fontSize="11.5" fontWeight="600" className="num">
+        {/* 底部中心距标注（与齿轮轮廓完全分离） */}
+        <line x1={c1x} y1={dimY} x2={c2x} y2={dimY} stroke={cText} strokeWidth="1.2" />
+        <line x1={c1x} y1={dimY - 5} x2={c1x} y2={dimY + 5} stroke={cText} strokeWidth="1.2" />
+        <line x1={c2x} y1={dimY - 5} x2={c2x} y2={dimY + 5} stroke={cText} strokeWidth="1.2" />
+        <text x={0.5 * (c1x + c2x)} y={dimY - 7} textAnchor="middle" fill={cText} fontSize="11.5" fontWeight="600" className="num">
           实际中心距 a&apos; = {res.a_prime.toFixed(3)} mm（α&apos;t = {res.alpha_wt_deg.toFixed(2)}°）
         </text>
 
-        {/* 顶部图例 */}
-        <text x={14} y={20} fill={cText} fontSize="11.5" fontWeight="600">
-          {isInt ? "内啮合齿轮副" : "外啮合齿轮副"} · mn={res.mn} · u={res.ratio_u.toFixed(3)} · εγ={res.eps_gamma.toFixed(3)}
-        </text>
-        <text x={W - 14} y={20} textAnchor="end" fill={cMuted} fontSize="10.5">
-          实线=齿顶圆 da | 长虚线=分度圆 d | 短虚线=齿根圆 df
+        {/* 顶部参数摘要 */}
+        <text x={14} y={20} fill={cText} fontSize="11.5" fontWeight="600" className="num">
+          {isInt ? "内啮合渐开线齿形" : "外啮合渐开线齿形"} · mn={res.mn} · u={res.ratio_u.toFixed(3)} · εγ={res.eps_gamma.toFixed(3)}
         </text>
       </svg>
+
+      {/* 底部独立图例栏（自动换行，永不裁切） */}
+      <div className="px-3.5 py-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--ink-muted)]">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-3 h-2 rounded-xs border border-blue-600 bg-blue-500/20 inline-block" />
+          实线轮廓 = 真实渐开线齿形（da / df）
+        </span>
+        <span>长虚线 = 分度圆 d</span>
+        <span>灰点线 = 基圆 db</span>
+        <span className="text-orange-600 dark:text-orange-400">橙点 = 啮合节点 P</span>
+      </div>
     </div>
   );
 }
